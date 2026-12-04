@@ -62,12 +62,7 @@ RAILS_ENV=development LOAD_PLUGINS=1 bundle exec rake db:migrate
 
 ## Site settings and backups
 
-Search for `vsschematics` in the admin site settings.
-
-| Setting                       | Default | Purpose                                                                   |
-| ----------------------------- | ------- | ------------------------------------------------------------------------- |
-| `vsschematics_enabled`        | `true`  | Enables the sidebar link, gallery pages, and file endpoints.              |
-| `vsschematics_max_package_mb` | `32`    | Maximum combined size of one export in MiB. Accepts values from 1 to 128. |
+Find **Vintage Story Blueprint Gallery** in the admin plugin list and use the switch on that row to enable or disable it. The switch (`vsschematics_enabled`) is on by default and controls the sidebar link, gallery pages, and file endpoints.
 
 If an upload returns HTTP 413, check the reverse proxy's request body limit. It must accommodate the entire export plus multipart form overhead. The forum stores blueprints, meshes, atlases, metadata, and favorites in PostgreSQL. Restoring the database backup restores the gallery.
 

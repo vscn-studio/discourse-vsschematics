@@ -1,11 +1,10 @@
 zh_CN:
   site_settings:
     vsschematics_enabled: "启用 /schematics 复古物语建筑蓝图库。"
-    vsschematics_max_package_mb: "单次上传的 BuildWright 导出文件总大小上限（MiB）。"
   vsschematics:
+    enable_gallery: "启用复古物语建筑蓝图库"
     errors:
       files: "请选择同一份轻量 3D 预览导出的全部文件。请检查是否有重名或多余文件。"
-      size: "导出文件夹超过本站的上传大小上限。"
       manifest: "preview.json 的版本或内容无效，请用 BuildWright 重新导出。"
       missing: "导出文件夹缺少 %{file}。"
       blueprint: "%{file} 缺少有效的 BuildWright 蓝图存档。"

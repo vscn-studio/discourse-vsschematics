@@ -19,10 +19,9 @@ module ::DiscourseVsSchematics
 
     attr_reader :manifest, :files
 
-    def initialize(parts, max_bytes:)
+    def initialize(parts)
       invalid!(:files) unless parts.is_a?(Array) && parts.length.between?(4, 40)
       @files = {}
-      total = 0
       parts.each do |part|
         unless part.respond_to?(:tempfile) &&
                  part.respond_to?(:original_filename)
@@ -33,8 +32,6 @@ module ::DiscourseVsSchematics
                  part.tempfile.size.positive?
           invalid!(:files)
         end
-        total += part.tempfile.size
-        invalid!(:size) if total > max_bytes
         @files[name] = part.tempfile
       end
 

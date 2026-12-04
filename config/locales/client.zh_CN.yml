@@ -1,4 +1,9 @@
 zh_CN:
+  admin_js:
+    admin:
+      site_settings:
+        categories:
+          discourse_vsschematics: "复古物语建筑蓝图库"
   js:
     vsschematics:
       title: "建筑蓝图库"
@@ -44,6 +49,5 @@ zh_CN:
       folder: "选择蓝图文件夹"
       choose_files: "逐个选择导出文件"
       select_one_folder: "请选择单份蓝图的文件夹，其中应直接包含 preview.json。"
-      upload_limit: "单份蓝图的文件总大小上限为 %{mb} MiB。"
       file_count:
         other: "已选择 %{count} 个文件"

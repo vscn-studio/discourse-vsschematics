@@ -1,4 +1,9 @@
 en:
+  admin_js:
+    admin:
+      site_settings:
+        categories:
+          discourse_vsschematics: "Vintage Story Blueprint Gallery"
   js:
     vsschematics:
       title: "Blueprint gallery"
@@ -44,7 +49,6 @@ en:
       folder: "Select blueprint folder"
       choose_files: "Select export files individually"
       select_one_folder: "Select a single blueprint folder containing preview.json."
-      upload_limit: "The combined file limit is %{mb} MiB per blueprint."
       file_count:
         one: "%{count} file selected"
         other: "%{count} files selected"

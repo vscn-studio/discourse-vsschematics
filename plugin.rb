@@ -33,3 +33,7 @@ module ::DiscourseVsSchematics
 end
 
 require_relative "lib/discourse_vs_schematics/engine"
+
+after_initialize do
+  reloadable_patch { SiteSetting.singleton_class.prepend(DiscourseVsSchematics::SiteSettingLabels) }
+end

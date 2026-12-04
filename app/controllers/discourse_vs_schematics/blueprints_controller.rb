@@ -91,11 +91,7 @@ module ::DiscourseVsSchematics
         10,
         10.minutes
       ).performed!
-      package =
-        ExportPackage.new(
-          params[:files],
-          max_bytes: SiteSetting.vsschematics_max_package_mb.megabytes
-        )
+      package = ExportPackage.new(params[:files])
       record =
         Blueprint.transaction do
           item =

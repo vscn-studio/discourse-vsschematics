@@ -1,11 +1,10 @@
 en:
   site_settings:
     vsschematics_enabled: "Enable the Vintage Story blueprint gallery at /schematics."
-    vsschematics_max_package_mb: "Maximum combined size of one BuildWright export upload in MiB."
   vsschematics:
+    enable_gallery: "Enable the Vintage Story Blueprint Gallery"
     errors:
       files: "Select all files from a single lightweight 3D preview export. Check for duplicate or unexpected files."
-      size: "This export folder exceeds the site's upload limit."
       manifest: "Invalid or unsupported preview.json. Export the blueprint again with BuildWright."
       missing: "The export folder is missing %{file}."
       blueprint: "%{file} does not contain a valid BuildWright blueprint archive."

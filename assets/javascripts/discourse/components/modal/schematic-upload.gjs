@@ -11,7 +11,6 @@ import { i18n } from "discourse-i18n";
 
 export default class SchematicUpload extends Component {
   @service router;
-  @service siteSettings;
   @tracked files = [];
   @tracked busy = false;
   @tracked error;
@@ -25,13 +24,6 @@ export default class SchematicUpload extends Component {
     }
     if (files.some((file) => file.webkitRelativePath?.split("/").length > 2)) {
       this.error = i18n("vsschematics.select_one_folder");
-      return;
-    }
-    const size = files.reduce((total, file) => total + file.size, 0);
-    if (size > this.siteSettings.vsschematics_max_package_mb * 1024 * 1024) {
-      this.error = i18n("vsschematics.upload_limit", {
-        mb: this.siteSettings.vsschematics_max_package_mb,
-      });
       return;
     }
     this.files = files;
@@ -100,10 +92,6 @@ export default class SchematicUpload extends Component {
               {{on "change" this.select}}
             />
           </details>
-          <small>{{i18n
-              "vsschematics.upload_limit"
-              mb=this.siteSettings.vsschematics_max_package_mb
-            }}</small>
           {{#if this.files.length}}
             <div class="vss-selection" role="status"><strong
               >{{this.folder}}</strong>
