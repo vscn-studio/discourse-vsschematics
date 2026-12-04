@@ -18,6 +18,8 @@ register_asset "stylesheets/vsschematics.scss"
   download
   link
   trash
+  pencil
+  check
   chevron-left
   chevron-right
   magnifying-glass

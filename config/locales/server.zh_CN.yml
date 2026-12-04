@@ -4,6 +4,7 @@ zh_CN:
   vsschematics:
     enable_gallery: "启用复古物语建筑蓝图库"
     errors:
+      details: "请填写蓝图名称。名称、作者和简介须为有效文本，每项最多 512 KiB。"
       files: "请选择同一份轻量 3D 预览导出的全部文件。请检查是否有重名或多余文件。"
       manifest: "preview.json 的版本或内容无效，请用 BuildWright 重新导出。"
       missing: "导出文件夹缺少 %{file}。"

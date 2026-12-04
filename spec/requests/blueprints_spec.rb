@@ -39,7 +39,7 @@ RSpec.describe "Vintage Story blueprint gallery" do
     File.join(@dir, name)
   end
 
-  def publish
+  def publish(**params)
     parts =
       Dir
         .children(@dir)
@@ -50,7 +50,7 @@ RSpec.describe "Vintage Story blueprint gallery" do
             true
           )
         end
-    post "/schematics/publish.json", params: { files: parts }
+    post "/schematics/publish.json", params: { files: parts, **params }
   end
 
   def rewrite_manifest
@@ -92,6 +92,95 @@ RSpec.describe "Vintage Story blueprint gallery" do
     expect(response.headers["Content-Disposition"]).to start_with("attachment")
     get "#{base}/assets/atlas-99.png"
     expect(response).to have_http_status(:not_found)
+  end
+
+  it "publishes edited details and lets the uploader revise them without replacing the export" do
+    sign_in(owner)
+    publish(
+      details: {
+        name: "Hill house",
+        author: "Architect",
+        description: "First draft"
+      }
+    )
+    expect(response).to have_http_status(:created)
+    base = "/schematics/#{response.parsed_body.fetch("id")}"
+    get "#{base}/details.json"
+    expect(response.parsed_body.fetch("can_edit")).to be(true)
+    expect(response.parsed_body.fetch("manifest")).to include(
+      "name" => "Hill house",
+      "author" => "Architect",
+      "description" => "First draft"
+    )
+    patch "#{base}.json",
+          params: {
+            details: {
+              name: "Courtyard",
+              description: "",
+              blueprintFile: "other.vsbp"
+            }
+          }
+    expect(response).to have_http_status(:no_content)
+    get "/schematics/catalog.json", params: { q: "Courtyard" }
+    expect(
+      response.parsed_body.fetch("items").sole.fetch("manifest")
+    ).to include(
+      "name" => "Courtyard",
+      "author" => "Architect",
+      "description" => "",
+      "blueprintFile" => "彩窗小屋.vsbp"
+    )
+    get "#{base}/assets/preview.json"
+    expect(response.body.b).to eq(File.binread(path("preview.json")))
+    get "#{base}/download"
+    expect(response.body.b).to eq(File.binread(path("彩窗小屋.vsbp")))
+  end
+
+  it "rejects invalid details atomically during publishing and editing" do
+    sign_in(owner)
+    expect { publish(details: { name: " " }) }.not_to change(blueprints, :count)
+    expect(response).to have_http_status(:bad_request)
+    publish
+    item = blueprints.sole
+    original = item.manifest
+    patch "/schematics/#{item.id}.json",
+          params: {
+            details: {
+              name: "Changed",
+              description: ["invalid"]
+            }
+          }
+    expect(response).to have_http_status(:bad_request)
+    expect(item.reload.manifest).to eq(original)
+  end
+
+  it "allows staff to manage existing uploads and denies edits from other users" do
+    sign_in(owner)
+    publish
+    base = "/schematics/#{response.parsed_body.fetch("id")}"
+    sign_in(viewer)
+    get "#{base}/details.json"
+    expect(response.parsed_body).to include(
+      "can_edit" => false,
+      "can_delete" => false
+    )
+    patch "#{base}.json", params: { details: { name: "Unauthorized" } }
+    expect(response).to have_http_status(:forbidden)
+    expect(blueprints.sole.manifest.fetch("name")).to eq("彩窗小屋")
+    %i[moderator admin].each do |role|
+      sign_in(Fabricate(role))
+      get "#{base}/details.json"
+      expect(response.parsed_body).to include(
+        "can_edit" => true,
+        "can_delete" => true
+      )
+      patch "#{base}.json", params: { details: { description: role.to_s } }
+      expect(response).to have_http_status(:no_content)
+      expect(blueprints.sole.manifest.fetch("description")).to eq(role.to_s)
+      expect(blueprints.sole.user_id).to eq(owner.id)
+    end
+    delete "#{base}.json"
+    expect(response).to have_http_status(:no_content)
   end
 
   it "rejects a stale checksum, missing atlas, mismatched texture IDs and invalid indices atomically" do
@@ -175,6 +264,8 @@ RSpec.describe "Vintage Story blueprint gallery" do
     get "/schematics/catalog.json"
     expect(response).to have_http_status(:ok)
     publish
+    expect(response.status).to be_in([403, 404])
+    patch "/schematics/1.json", params: { details: { name: "Changed" } }
     expect(response.status).to be_in([403, 404])
     put "/schematics/1/favorite.json"
     expect(response.status).to be_in([403, 404])

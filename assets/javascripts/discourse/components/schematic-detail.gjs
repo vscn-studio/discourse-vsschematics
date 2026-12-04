@@ -10,11 +10,13 @@ import { clipboardCopy, escapeExpression } from "discourse/lib/utilities";
 import DButton from "discourse/ui-kit/d-button";
 import dIcon from "discourse/ui-kit/helpers/d-icon";
 import { i18n } from "discourse-i18n";
+import SchematicUpload from "./modal/schematic-upload";
 import SchematicFavorite from "./schematic-favorite";
 import SchematicPreview from "./schematic-preview";
 
 export default class SchematicDetail extends Component {
   @service dialog;
+  @service modal;
   @service router;
   @tracked copiedId;
   @tracked manualLink;
@@ -43,6 +45,12 @@ export default class SchematicDetail extends Component {
     }
   }
 
+  @action edit() {
+    this.modal.show(SchematicUpload, {
+      model: { blueprint: this.args.blueprint },
+    });
+  }
+
   @action remove() {
     const blueprint = this.args.blueprint;
     this.dialog.deleteConfirm({
@@ -69,6 +77,13 @@ export default class SchematicDetail extends Component {
       <header class="vss-heading"><h1>{{@blueprint.manifest.name}}</h1>
         <div class="vss-actions">
           <SchematicFavorite @blueprint={{@blueprint}} />
+          {{#if @blueprint.can_edit}}
+            <DButton
+              @icon="pencil"
+              @label="vsschematics.edit"
+              @action={{this.edit}}
+            />
+          {{/if}}
           <DButton
             @icon="link"
             @title={{this.shareLabel}}
@@ -130,12 +145,14 @@ export default class SchematicDetail extends Component {
         >{{i18n "vsschematics.buildwright"}}</a>
       </section>
       {{#if @blueprint.can_delete}}
-        <footer><DButton
+        <footer>
+          <DButton
             class="btn-danger"
             @icon="trash"
             @label="vsschematics.remove"
             @action={{this.remove}}
-          /></footer>
+          />
+        </footer>
       {{/if}}
     </article>
   </template>

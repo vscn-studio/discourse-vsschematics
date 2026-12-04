@@ -267,6 +267,12 @@ button.vss-favorite {
     margin-top: 0.4rem;
     max-width: 100%;
   }
+  input[type="text"],
+  textarea {
+    display: block;
+    width: 100%;
+    box-sizing: border-box;
+  }
   summary {
     cursor: pointer;
   }

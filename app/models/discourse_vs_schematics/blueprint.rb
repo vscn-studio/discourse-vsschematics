@@ -8,7 +8,7 @@ module ::DiscourseVsSchematics
     has_many :assets, class_name: "DiscourseVsSchematics::Asset"
     has_many :favorites, class_name: "DiscourseVsSchematics::Favorite"
 
-    def removable_by?(viewer)
+    def manageable_by?(viewer)
       viewer.present? && (viewer.id == user_id || viewer.staff?)
     end
 
@@ -20,7 +20,8 @@ module ::DiscourseVsSchematics
         created_at: created_at,
         favorite_count: favorite_count,
         favorited: favorited,
-        can_delete: removable_by?(viewer)
+        can_edit: manageable_by?(viewer),
+        can_delete: manageable_by?(viewer)
       }
     end
   end

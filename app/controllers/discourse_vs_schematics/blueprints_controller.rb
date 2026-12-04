@@ -5,7 +5,8 @@ module ::DiscourseVsSchematics
     requires_plugin PLUGIN_NAME
     skip_before_action :check_xhr, only: %i[page download asset]
     before_action :ensure_logged_in,
-                  only: %i[create destroy favorite unfavorite]
+                  only: %i[create update destroy favorite unfavorite]
+    before_action :ensure_can_manage, only: %i[update destroy]
     rescue_from ExportPackage::Invalid do |error|
       render json: {
                errors: [
@@ -92,10 +93,11 @@ module ::DiscourseVsSchematics
         10.minutes
       ).performed!
       package = ExportPackage.new(params[:files])
+      manifest = package.manifest
+      manifest = manifest.merge(editable_details) if params.key?(:details)
       record =
         Blueprint.transaction do
-          item =
-            Blueprint.create!(user: current_user, manifest: package.manifest)
+          item = Blueprint.create!(user: current_user, manifest: manifest)
           package.files.each do |name, file|
             item.assets.create!(
               filename: name,
@@ -107,10 +109,15 @@ module ::DiscourseVsSchematics
       render json: { id: record.id }, status: :created
     end
 
-    def destroy
-      unless blueprint.removable_by?(current_user)
-        raise Discourse::InvalidAccess
+    def update
+      details = editable_details
+      blueprint.with_lock do
+        blueprint.update!(manifest: blueprint.manifest.merge(details))
       end
+      head :no_content
+    end
+
+    def destroy
       blueprint.destroy!
       head :no_content
     end
@@ -144,6 +151,31 @@ module ::DiscourseVsSchematics
     end
 
     private
+
+    def ensure_can_manage
+      unless blueprint.manageable_by?(current_user)
+        raise Discourse::InvalidAccess
+      end
+    end
+
+    def editable_details
+      input = params[:details]
+      details = input.slice(:name, :author, :description) if input.is_a?(
+        ActionController::Parameters
+      )
+      unless details.present? &&
+               details.values.all? { |value| valid_detail_text?(value) } &&
+               (!details.key?(:name) || details[:name].present?)
+        raise Discourse::InvalidParameters,
+              I18n.t("vsschematics.errors.details")
+      end
+      details.permit(:name, :author, :description).to_h
+    end
+
+    def valid_detail_text?(value)
+      value.is_a?(String) && value.valid_encoding? && !value.include?("\0") &&
+        value.bytesize <= 512.kilobytes
+    end
 
     def blueprint
       @blueprint ||= Blueprint.find(params[:id])

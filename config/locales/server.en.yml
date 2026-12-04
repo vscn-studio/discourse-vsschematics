@@ -4,6 +4,7 @@ en:
   vsschematics:
     enable_gallery: "Enable the Vintage Story Blueprint Gallery"
     errors:
+      details: "Enter a blueprint name. The name, author, and description must be valid text, up to 512 KiB each."
       files: "Select all files from a single lightweight 3D preview export. Check for duplicate or unexpected files."
       manifest: "Invalid or unsupported preview.json. Export the blueprint again with BuildWright."
       missing: "The export folder is missing %{file}."

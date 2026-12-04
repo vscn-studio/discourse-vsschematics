@@ -10,13 +10,13 @@ Open `/schematics` on your Discourse forum to browse Vintage Story buildings sha
 
 - Open **Blueprint gallery** in the forum sidebar and search by building name or blueprint author. Anyone with access to the forum can view a blueprint, copy its link, and download the `.vsbp` file.
 - When signed in, select the bookmark on a card or detail page to save the blueprint. Select it again to remove it. You can also search within **My favorites**.
-- The detail page shows both the author named in the export and the forum user who shared it. The uploader, moderators, and administrators can delete a blueprint along with its files and favorites.
+- The detail page shows the blueprint author and the forum user who shared it. Uploaders can select **Edit blueprint details** or delete their own blueprints. Moderators and administrators can edit or delete any blueprint. Deletion also removes its files and favorites.
 
 ## Share a blueprint from the game
 
 1. Use a BuildWright version that supports lightweight 3D preview exports. In the blueprint library, workbench, or editor, open **Save / Export** and select **Export files (lightweight 3D preview)**.
 2. Sign in to the forum, open **Blueprint gallery**, and select **Share blueprint**. Choose the entire `VintagestoryData/Buildwright/Exports/<blueprint name>/` folder. If using the individual file picker, select every file in that folder together.
-3. Select **Share blueprint** to submit. Once the files pass validation, the detail page opens. Use **Copy link** to share it or **Download .vsbp** to retrieve the original blueprint.
+3. Review the blueprint name, author, and description from the export in the upload window. Edit them as needed, then select **Share blueprint**. Once the files pass validation, the detail page opens. Use **Copy link** to share it or **Download .vsbp** to retrieve the original blueprint.
 
 | Export file             | Purpose                                                                                                                    |
 | ----------------------- | -------------------------------------------------------------------------------------------------------------------------- |

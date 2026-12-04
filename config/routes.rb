@@ -7,6 +7,7 @@ DiscourseVsSchematics::Engine.routes.draw do
   scope "/:id", constraints: { id: /\d+/ } do
     get "/" => "blueprints#page"
     get "/details" => "blueprints#show"
+    patch "/" => "blueprints#update"
     delete "/" => "blueprints#destroy"
     put "/favorite" => "blueprints#favorite"
     delete "/favorite" => "blueprints#unfavorite"
