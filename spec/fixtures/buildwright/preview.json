@@ -1,0 +1,19 @@
+{
+  "formatVersion": 1,
+  "name": "彩窗小屋",
+  "author": "Builder",
+  "description": "BuildWright preview export smoke fixture",
+  "gameVersion": "1.22.7",
+  "blueprintFile": "彩窗小屋.vsbp",
+  "meshFile": "preview.mesh",
+  "meshSha256": "ac60b2812c4d66e4cc74c65f1128312db949e57b93bf8ced8892e3f3416604f7",
+  "dimensions": { "x": 3, "y": 2, "z": 1 },
+  "blockCount": 2,
+  "materialCount": 3,
+  "requiredMods": [],
+  "atlases": [
+    { "textureId": 17, "file": "atlas-0.png", "width": 16, "height": 8 },
+    { "textureId": 43, "file": "atlas-1.png", "width": 8, "height": 8 },
+    { "textureId": 0, "file": "atlas-2.png", "width": 8, "height": 8 }
+  ]
+}

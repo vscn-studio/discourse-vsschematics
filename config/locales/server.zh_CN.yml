@@ -1,0 +1,14 @@
+zh_CN:
+  site_settings:
+    vsschematics_enabled: "启用 /schematics 复古物语建筑蓝图库。"
+    vsschematics_max_package_mb: "单次上传的 BuildWright 导出文件总大小上限（MiB）。"
+  vsschematics:
+    errors:
+      files: "请选择同一份轻量 3D 预览导出的全部文件。请检查是否有重名或多余文件。"
+      size: "导出文件夹超过本站的上传大小上限。"
+      manifest: "preview.json 的版本或内容无效，请用 BuildWright 重新导出。"
+      missing: "导出文件夹缺少 %{file}。"
+      blueprint: "%{file} 缺少有效的 BuildWright 蓝图存档。"
+      checksum: "preview.mesh 的 SHA-256 与 preview.json 不一致，请选择同一次导出的文件。"
+      mesh: "preview.mesh 的 BWPM 网格数据与导出清单不符或已损坏。"
+      atlas: "%{file} 的 PNG 格式或尺寸与清单不符。"

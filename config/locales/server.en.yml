@@ -1,0 +1,14 @@
+en:
+  site_settings:
+    vsschematics_enabled: "Enable the Vintage Story blueprint gallery at /schematics."
+    vsschematics_max_package_mb: "Maximum combined size of one BuildWright export upload in MiB."
+  vsschematics:
+    errors:
+      files: "Select all files from a single lightweight 3D preview export. Check for duplicate or unexpected files."
+      size: "This export folder exceeds the site's upload limit."
+      manifest: "Invalid or unsupported preview.json. Export the blueprint again with BuildWright."
+      missing: "The export folder is missing %{file}."
+      blueprint: "%{file} does not contain a valid BuildWright blueprint archive."
+      checksum: "The preview.mesh SHA-256 does not match preview.json. Select files from the same export."
+      mesh: "The BWPM mesh is damaged or does not match the manifest."
+      atlas: "%{file} is not a PNG of the dimensions declared in the manifest."

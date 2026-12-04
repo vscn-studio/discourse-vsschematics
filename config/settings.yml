@@ -1,0 +1,9 @@
+plugins:
+  vsschematics_enabled:
+    default: true
+    client: true
+  vsschematics_max_package_mb:
+    default: 32
+    min: 1
+    max: 128
+    client: true
