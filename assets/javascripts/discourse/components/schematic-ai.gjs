@@ -20,16 +20,34 @@ export default class SchematicAi extends Component {
   @service currentUser;
   @service keyValueStore;
   @tracked draft = this.args.data.draft;
-  @tracked version = this.draft?.version || this.args.data.versions[0];
+  @tracked version =
+    this.args.data.generation?.version ||
+    this.draft?.version ||
+    this.args.data.versions[0];
   @tracked remaining = this.args.data.remaining;
   @tracked limit = this.args.data.limit;
   @tracked prompt = "";
   @tracked apiKey = "";
   @tracked assets;
-  @tracked busy = false;
+  @tracked switchingVersion = false;
   @tracked generating = false;
   @tracked error;
   requestId;
+  pollTimer;
+
+  constructor() {
+    super(...arguments);
+    this.restoreGeneration(this.args.data.generation);
+  }
+
+  willDestroy() {
+    clearTimeout(this.pollTimer);
+    super.willDestroy(...arguments);
+  }
+
+  get busy() {
+    return this.switchingVersion || this.generating;
+  }
 
   get settingsKey() {
     return getURL("/schematics/ai") + "/" + this.currentUser?.id;
@@ -119,22 +137,93 @@ export default class SchematicAi extends Component {
 
   @action async changeVersion(event) {
     const version = event.target.value;
-    this.busy = true;
+    this.switchingVersion = true;
     try {
       const result = await ajax("/schematics/ai/workspace.json", {
         data: { version },
       });
-      this.newDesign();
+      if (this.isDestroying) {
+        return;
+      }
       this.version = version;
       this.draft = result.draft;
       this.remaining = result.remaining;
       this.limit = result.limit;
+      this.restoreGeneration(result.generation);
     } catch (e) {
       event.target.value = this.version;
       this.error = extractError(e);
     } finally {
-      this.busy = false;
+      this.switchingVersion = false;
     }
+  }
+
+  restoreGeneration(generation) {
+    this.prompt = generation?.prompt || "";
+    this.error = generation?.error;
+    this.generating = generation?.status === "pending";
+    this.requestId = this.generating ? generation.request_id : null;
+    if (this.generating) {
+      this.schedulePoll();
+    }
+  }
+
+  schedulePoll(delay = 3000) {
+    clearTimeout(this.pollTimer);
+    this.pollTimer = setTimeout(() => this.poll(), delay);
+  }
+
+  async poll() {
+    const url = `/schematics/ai/requests/${this.requestId}.json`;
+    try {
+      const result = await ajax(url, { ignoreUnsent: false });
+      if (!this.isDestroying) {
+        this.applyGeneration(result);
+      }
+    } catch (e) {
+      if (!this.isDestroying) {
+        this.handleRequestError(e, true);
+      }
+    }
+  }
+
+  applyGeneration(result) {
+    this.remaining = result.remaining;
+    this.error = result.error;
+    if (result.status === "pending") {
+      this.schedulePoll();
+      return;
+    }
+    this.generating = false;
+    this.requestId = null;
+    if (result.draft) {
+      this.draft = result.draft;
+      this.prompt = "";
+    }
+  }
+
+  handleRequestError(error, polling) {
+    const xhr = error.jqXHR || error;
+    if (Number.isInteger(xhr.responseJSON?.remaining)) {
+      this.remaining = xhr.responseJSON.remaining;
+    } else if (
+      xhr.status === 0 ||
+      xhr.status >= 500 ||
+      (polling && xhr.status === 429)
+    ) {
+      // The POST may already have reached the server. Only repeat the status GET.
+      this.error = i18n("vsschematics.ai.reconnecting");
+      this.schedulePoll(10000);
+      return;
+    }
+    this.generating = false;
+    if (polling && xhr.status === 404) {
+      this.error = i18n("vsschematics.ai.request_missing");
+      // Reusing the same UUID makes a manual retry safe even after a lost response.
+      return;
+    }
+    this.requestId = null;
+    this.error = extractError(error);
   }
 
   @action async generate(event) {
@@ -142,7 +231,7 @@ export default class SchematicAi extends Component {
     if (this.disabled) {
       return;
     }
-    this.busy = this.generating = true;
+    this.generating = true;
     this.error = null;
     try {
       this.requestId ||= crypto.randomUUID();
@@ -165,25 +254,18 @@ export default class SchematicAi extends Component {
         data,
         ignoreUnsent: false,
       });
-      this.draft = result.draft;
-      this.remaining = result.remaining;
-      this.prompt = "";
-      this.requestId = null;
+      if (this.isDestroying) {
+        return;
+      }
       this.keyValueStore.setObject({
         key: this.settingsKey,
         value: { mode: this.mode, endpoint: this.endpoint, model: this.model },
       });
+      this.applyGeneration(result);
     } catch (e) {
-      const response = e.jqXHR?.responseJSON;
-      if (Number.isInteger(response?.remaining)) {
-        this.remaining = response.remaining;
-        if (e.jqXHR.status !== 409) {
-          this.requestId = null;
-        }
+      if (!this.isDestroying) {
+        this.handleRequestError(e, false);
       }
-      this.error = extractError(e);
-    } finally {
-      this.busy = this.generating = false;
     }
   }
 
@@ -315,6 +397,9 @@ export default class SchematicAi extends Component {
                   />
                 {{/if}}
               </div>
+              {{#if this.generating}}<p class="vss-muted" role="status">{{i18n
+                    "vsschematics.ai.background"
+                  }}</p>{{/if}}
               {{#if this.error}}<p
                   class="vss-error"
                   role="alert"

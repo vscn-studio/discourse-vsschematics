@@ -13,6 +13,7 @@ RSpec.describe "Vintage Story AI Builder" do
     }
   end
   let(:turns) { DiscourseVsSchematics::AiTurn }
+  let(:worker) { Jobs::VsschematicsGenerateBlueprint }
   let(:options) do
     { mode: "community", prompt: "Build a cabin", version: "1.22.7", request_id: SecureRandom.uuid }
   end
@@ -21,8 +22,24 @@ RSpec.describe "Vintage Story AI Builder" do
     post "/schematics/ai/generate.json", params: params
   end
 
+  def check_generation(request_id = options[:request_id])
+    get "/schematics/ai/requests/#{request_id}.json"
+  end
+
+  def perform_job
+    worker.new.execute(worker.jobs.last.fetch("args").sole.with_indifferent_access)
+  end
+
+  def generate_and_finish(params = options)
+    generate(params)
+    expect(response).to have_http_status(:accepted)
+    perform_job
+    check_generation(params[:request_id])
+  end
+
   before do
     allow(DiscourseVsSchematics::AiProvider).to receive(:new).and_return(provider)
+    allow(provider).to receive(:job_token).and_return(nil)
     allow(provider).to receive(:complete).and_return(plan.to_json)
   end
 
@@ -31,8 +48,10 @@ RSpec.describe "Vintage Story AI Builder" do
     expect(response.parsed_body).to include("remaining" => nil, "draft" => nil)
     generate
     expect(response).to have_http_status(:forbidden)
+    check_generation
+    expect(response).to have_http_status(:forbidden)
     sign_in(user)
-    generate
+    generate_and_finish
     expect(response).to have_http_status(:ok)
     id = response.parsed_body.dig("draft", "id")
     get "/schematics/ai/#{id}/download"
@@ -41,6 +60,8 @@ RSpec.describe "Vintage Story AI Builder" do
       expect(zip.read("manifest.json")).to include(user.username)
     end
     sign_in(Fabricate(:user))
+    check_generation
+    expect(response).to have_http_status(:not_found)
     get "/schematics/ai/workspace.json"
     expect(response.parsed_body).to include("draft" => nil, "remaining" => 3)
     get "/schematics/ai/quota.json"
@@ -57,14 +78,16 @@ RSpec.describe "Vintage Story AI Builder" do
   it "replays completed requests, counts revisions across versions and resets at midnight UTC" do
     sign_in(user)
     freeze_time(Time.utc(2026, 12, 6, 23, 55)) do
-      generate
+      generate_and_finish
       id = response.parsed_body.dig("draft", "id")
       generate
       expect(response.parsed_body).to include("remaining" => 2)
       expect(response.parsed_body.dig("draft", "id")).to eq(id)
-      generate(options.merge(parent_id: id, prompt: "Add a porch", request_id: SecureRandom.uuid))
+      generate_and_finish(
+        options.merge(parent_id: id, prompt: "Add a porch", request_id: SecureRandom.uuid)
+      )
       expect(response.parsed_body.dig("draft", "conversation").size).to eq(2)
-      generate(options.merge(version: "1.23.0-pre.3", request_id: SecureRandom.uuid))
+      generate_and_finish(options.merge(version: "1.23.0-pre.3", request_id: SecureRandom.uuid))
       expect(response.parsed_body).to include("remaining" => 0)
       generate(options.merge(request_id: SecureRandom.uuid))
       expect(response).to have_http_status(:too_many_requests)
@@ -76,24 +99,71 @@ RSpec.describe "Vintage Story AI Builder" do
     end
   end
 
-  it "reserves in-flight calls before contacting the provider and releases failed reservations" do
+  it "acknowledges slow generations, resumes on reopen and runs a replayed request only once" do
     sign_in(user)
     SiteSetting.vsschematics_ai_daily_limit = 1
-    pending = turns.reserve(user, options[:request_id], options[:version], options[:prompt], nil)
     generate
+    expect(response).to have_http_status(:accepted)
+    expect(response.parsed_body).to include("status" => "pending", "remaining" => 0)
+    generate
+    expect(response).to have_http_status(:accepted)
+    expect(worker.jobs.size).to eq(1)
+    expect(provider).not_to have_received(:complete)
+    generate(options.merge(prompt: "Another building"))
     expect(response).to have_http_status(:conflict)
     generate(options.merge(request_id: SecureRandom.uuid))
     expect(response).to have_http_status(:too_many_requests)
-    pending.update_column(:created_at, 30.minutes.ago)
+
+    freeze_time(2.minutes.from_now) do
+      get "/schematics/ai/workspace.json"
+      expect(response.parsed_body.fetch("generation")).to include(
+        "status" => "pending",
+        "version" => options[:version],
+        "prompt" => options[:prompt],
+        "request_id" => options[:request_id]
+      )
+      check_generation
+      expect(response.parsed_body).to include("status" => "pending")
+      perform_job
+      perform_job
+      expect(provider).to have_received(:complete).once
+      check_generation
+      expect(response.parsed_body).to include("status" => "completed", "remaining" => 0)
+      expect(response.parsed_body.dig("draft", "name")).to eq("Oak cabin")
+      get "/schematics/ai/workspace.json"
+      expect(response.parsed_body["generation"]).to be_nil
+      expect(response.parsed_body.dig("draft", "name")).to eq("Oak cabin")
+    end
+  end
+
+  it "releases failed or abandoned reservations and prevents expired jobs from running" do
+    sign_in(user)
+    SiteSetting.vsschematics_ai_daily_limit = 1
+    generate
+    abandoned = turns.sole
+    abandoned.update!(updated_at: (turns::PENDING_LIFETIME + 1.minute).ago)
+    check_generation
+    expect(response.parsed_body).to include("status" => "failed", "remaining" => 1)
+    perform_job
+    expect(provider).not_to have_received(:complete)
     allow(provider).to receive(:complete).and_return('{"name":"broken"}')
-    generate
-    expect(response).to have_http_status(:unprocessable_entity)
-    expect(response.parsed_body.fetch("remaining")).to eq(1)
-    expect(turns.count).to eq(0)
+    generate_and_finish(options.merge(request_id: SecureRandom.uuid))
+    expect(response.parsed_body).to include("status" => "failed", "remaining" => 1)
     allow(provider).to receive(:complete).and_raise(DiscourseVsSchematics::AiProvider::Failed)
+    generate_and_finish(options.merge(request_id: SecureRandom.uuid))
+    expect(response.parsed_body).to include("status" => "failed", "remaining" => 1)
+    expect(turns.completed).to be_empty
+  end
+
+  it "returns the allowance if the queue cannot accept the job" do
+    sign_in(user)
+    allow(Jobs).to receive(:enqueue).and_call_original
+    allow(Jobs).to receive(:enqueue).with(:vsschematics_generate_blueprint, anything).and_raise(
+      IOError
+    )
     generate
-    expect(response).to have_http_status(:bad_gateway)
-    expect(turns.count).to eq(0)
+    expect(response.parsed_body).to include("status" => "failed", "remaining" => 3)
+    expect(turns.sole.error_code).to eq("queue_failed")
   end
 
   it "uses a member's custom endpoint and leaves credentials out of stored drafts and responses" do
@@ -115,6 +185,11 @@ RSpec.describe "Vintage Story AI Builder" do
         }
       )
     )
+    expect(response).to have_http_status(:accepted)
+    expect(worker.jobs.sole.to_json).not_to include("test-secret")
+    expect(endpoint).not_to have_been_requested
+    perform_job
+    check_generation
     expect(response).to have_http_status(:ok)
     expect(endpoint).to have_been_requested.once
     expect(response.body).not_to include("test-secret")
@@ -132,6 +207,51 @@ RSpec.describe "Vintage Story AI Builder" do
     expect(response).to have_http_status(:unprocessable_entity)
   end
 
+  it "reports an upstream 504 separately and restores the allowance" do
+    sign_in(user)
+    allow(DiscourseVsSchematics::AiProvider).to receive(:new).and_call_original
+    stub_request(:post, "https://models.example.com/v1/chat/completions").to_return(status: 504)
+    generate_and_finish(
+      options.merge(
+        mode: "custom",
+        custom: { endpoint: "https://models.example.com/v1", model: "test" }
+      )
+    )
+    expect(response.parsed_body).to include(
+      "status" => "failed",
+      "remaining" => 3,
+      "error" => I18n.t("vsschematics.ai_errors.provider_timeout")
+    )
+    expect(turns.sole.error_code).to eq("provider_timeout")
+  end
+
+  it "identifies a gateway timeout reported by the community model during a revision" do
+    skip "Discourse AI is optional" unless defined?(::DiscourseAi::Completions::Llm)
+    sign_in(user)
+    generate_and_finish
+    parent_id = response.parsed_body.dig("draft", "id")
+    model = Fabricate(:llm_model)
+    SiteSetting.discourse_ai_enabled = true
+    allow(SiteSetting).to receive(:ai_default_llm_model).and_return(model.id.to_s)
+    allow(DiscourseVsSchematics::AiProvider).to receive(:new).and_call_original
+    gateway = instance_double(DiscourseAi::Completions::Llm)
+    allow(DiscourseAi::Completions::Llm).to receive(:proxy).with(model).and_return(gateway)
+    allow(gateway).to receive(:generate).and_raise(
+      DiscourseAi::Completions::Endpoints::Base::CompletionFailed, "504 Gateway Time-out"
+    )
+
+    generate_and_finish(
+      options.merge(request_id: SecureRandom.uuid, prompt: "Add a hall", parent_id: parent_id)
+    )
+    expect(response.parsed_body).to include(
+      "error" => I18n.t("vsschematics.ai_errors.provider_timeout"),
+      "remaining" => 2
+    )
+    get "/schematics/ai/workspace.json"
+    expect(response.parsed_body.dig("generation", "prompt")).to eq("Add a hall")
+    expect(response.parsed_body.dig("draft", "id")).to eq(parent_id)
+  end
+
   it "uses the community's configured Discourse AI model for the signed-in member" do
     skip "Discourse AI is optional" unless defined?(::DiscourseAi::Completions::Llm)
     sign_in(user)
@@ -145,7 +265,7 @@ RSpec.describe "Vintage Story AI Builder" do
       [plan.to_json],
       llm: model
     ) do |_, _, _, calls|
-      generate
+      generate_and_finish
       expect(response).to have_http_status(:ok)
       expect(calls.sole).to include(user: user, feature_name: "vsschematics_ai")
     end

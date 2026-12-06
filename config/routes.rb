@@ -8,6 +8,8 @@ DiscourseVsSchematics::Engine.routes.draw do
   get "/ai/workspace" => "ai_buildings#workspace"
   get "/ai/quota" => "ai_buildings#quota"
   post "/ai/generate" => "ai_buildings#generate"
+  get "/ai/requests/:request_id" => "ai_buildings#generation",
+      constraints: { request_id: /[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}/ }
   get "/ai/:id/download" => "ai_buildings#download", constraints: { id: /\d+/ }
   scope "/:id", constraints: { id: /\d+/ } do
     get "/" => "blueprints#page"

@@ -10,6 +10,31 @@ module ::DiscourseVsSchematics
     end
     class Failed < StandardError
     end
+    class TimedOut < Failed
+    end
+
+    def self.encryptor
+      key = Rails.application.key_generator.generate_key("vsschematics-ai-job", 32)
+      ActiveSupport::MessageEncryptor.new(key, cipher: "aes-256-gcm", serializer: JSON)
+    end
+
+    def self.for_job(turn, token)
+      return new(turn.user, "community", {}) if token.nil?
+      options = encryptor.decrypt_and_verify(token, purpose: turn.request_id)
+      raise InvalidConfig unless options
+      new(turn.user, "custom", options.symbolize_keys)
+    rescue ActiveSupport::MessageEncryptor::InvalidMessage
+      raise InvalidConfig
+    end
+
+    def job_token(turn)
+      return if @community
+      self.class.encryptor.encrypt_and_sign(
+        { endpoint: @uri.to_s, model: @model, api_key: @key },
+        purpose: turn.request_id,
+        expires_in: AiTurn::PENDING_LIFETIME
+      )
+    end
 
     def self.community_model
       unless defined?(::DiscourseAi::Completions::Llm) && defined?(::LlmModel) &&
@@ -62,9 +87,19 @@ module ::DiscourseVsSchematics
         end
         custom_completion(chat)
       end
+    rescue TimedOut
+      raise
+    rescue Timeout::Error, Errno::ETIMEDOUT
+      raise TimedOut
     rescue StandardError => e
       # Provider exception text can contain request headers or provider response bodies.
       Rails.logger.warn("[vsschematics] AI completion failed (#{e.class.name})")
+      # Discourse AI's HTTP adapters wrap non-200 responses with the upstream body.
+      if defined?(::DiscourseAi::Completions::Endpoints::Base::CompletionFailed) &&
+           e.is_a?(::DiscourseAi::Completions::Endpoints::Base::CompletionFailed) &&
+           /gateway[ -]time[ -]?out|["'](?:status|code)["']\s*:\s*"?504\b/i.match?(e.message)
+        raise TimedOut
+      end
       raise Failed
     end
 
@@ -80,7 +115,7 @@ module ::DiscourseVsSchematics
       http.ipaddr = ip
       http.use_ssl = true
       http.open_timeout = 8
-      http.read_timeout = 60
+      http.read_timeout = 6.minutes.to_i
       http.write_timeout = 10
       request = Net::HTTP::Post.new(@uri.request_uri, "Content-Type" => "application/json")
       request["Authorization"] = "Bearer #{@key}" unless @key.empty?
@@ -88,6 +123,7 @@ module ::DiscourseVsSchematics
       body = +""
       http.start do |connection|
         connection.request(request) do |response|
+          raise TimedOut if %w[408 504 524].include?(response.code)
           raise Failed unless response.is_a?(Net::HTTPSuccess)
           response.read_body do |chunk|
             raise Failed if body.bytesize + chunk.bytesize > 512 * 1024

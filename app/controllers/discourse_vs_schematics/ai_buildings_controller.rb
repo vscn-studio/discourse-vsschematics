@@ -5,12 +5,10 @@ module ::DiscourseVsSchematics
     requires_plugin PLUGIN_NAME
     skip_before_action :check_xhr, only: %i[page download]
     before_action(except: :page) { response.headers["Cache-Control"] = "private, no-store" }
-    before_action :ensure_logged_in, only: %i[quota generate download]
+    before_action :ensure_logged_in, only: %i[quota generate generation download]
 
     rescue_from(AiProvider::Unavailable) { fail_request(:no_model, :service_unavailable) }
     rescue_from(AiProvider::InvalidConfig) { fail_request(:custom_config, :unprocessable_entity) }
-    rescue_from(AiProvider::Failed) { fail_request(:provider_failed, :bad_gateway) }
-    rescue_from(AiBlueprint::Invalid) { fail_request(:invalid_plan, :unprocessable_entity) }
     rescue_from(AiTurn::QuotaExceeded) { fail_request(:quota, :too_many_requests) }
     rescue_from(AiTurn::Conflict) { fail_request(:conflict, :conflict) }
 
@@ -23,17 +21,24 @@ module ::DiscourseVsSchematics
     end
 
     def workspace
-      turn =
-        if current_user
-          scope = AiTurn.completed.where(user: current_user)
-          scope = scope.where(game_version: game_version!) if params[:version]
-          scope.order(id: :desc).first
+      if current_user
+        scope = AiTurn.where(user: current_user)
+        scope = scope.where(game_version: game_version!) if params[:version]
+        latest = scope.order(id: :desc).first
+        if latest && latest.plan.nil?
+          turn = latest.parent
+          generation =
+            generation_state(latest).merge(version: latest.game_version, prompt: latest.prompt)
+        else
+          turn = latest
         end
+      end
       render json: {
                versions: GameCatalog::VERSIONS,
                community_model: AiProvider.community_model&.display_name,
                **allowance,
-               draft: turn && draft(turn, turn.blueprint)
+               generation: generation,
+               draft: turn && draft(turn)
              }
     end
 
@@ -52,15 +57,16 @@ module ::DiscourseVsSchematics
       custom = params[:custom]
       options =
         custom.is_a?(ActionController::Parameters) ? custom.permit(:endpoint, :model, :api_key) : {}
-      mode = params[:mode]
-      hijack do
-        turn = AiTurn.reserve(current_user, request_id, version, prompt.strip, parent)
-        building = turn.plan ? turn.blueprint : generate_draft(turn, mode, options)
-        render json: { remaining: AiTurn.remaining(current_user), draft: draft(turn, building) }
-      rescue StandardError => error
-        # Discourse's deferred HTTP response runs outside ActionController's rescue wrapper.
-        raise unless rescue_with_handler(error)
-      end
+      turn =
+        AiTurn.reserve(current_user, request_id, version, prompt.strip, parent) do |reservation|
+          provider = AiProvider.new(current_user, params[:mode], options)
+          DB.after_commit { enqueue_generation(reservation, provider) }
+        end
+      render_generation(turn.reload)
+    end
+
+    def generation
+      render_generation(AiTurn.where(user: current_user).find_by!(request_id: params[:request_id]))
     end
 
     def download
@@ -74,21 +80,33 @@ module ::DiscourseVsSchematics
 
     private
 
-    def generate_draft(turn, mode, options)
-      provider = AiProvider.new(current_user, mode, options)
-      building =
-        AiDesigner.generate(GameCatalog.for(turn.game_version), provider, turn.prompt, turn.parent)
-      # A worker whose reservation already expired must not resurrect it.
-      saved =
-        AiTurn.where(id: turn.id, plan: nil).update_all(
-          plan: building.plan,
-          updated_at: Time.current
-        )
-      raise AiTurn::Conflict if saved != 1
-      turn.plan = building.plan
-      building
-    ensure
-      AiTurn.where(id: turn.id, plan: nil).delete_all unless turn.plan
+    def enqueue_generation(turn, provider)
+      ::Jobs.enqueue(
+        :vsschematics_generate_blueprint,
+        turn_id: turn.id,
+        custom: provider.job_token(turn)
+      )
+    rescue StandardError => e
+      Rails.logger.warn("[vsschematics] Could not queue generation #{turn.id} (#{e.class.name})")
+      AiTurn.pending.where(id: turn.id, started_at: nil).update_all(
+        error_code: "queue_failed",
+        updated_at: Time.current
+      )
+    end
+
+    def generation_state(turn)
+      result = { request_id: turn.request_id }
+      return result.merge(status: "completed") if turn.plan
+      if (reason = turn.failure)
+        return result.merge(status: "failed", error: I18n.t("vsschematics.ai_errors.#{reason}"))
+      end
+      result.merge(status: "pending")
+    end
+
+    def render_generation(turn)
+      result = generation_state(turn).merge(remaining: AiTurn.remaining(current_user))
+      result[:draft] = draft(turn) if turn.plan
+      render json: result, status: request.post? && result[:status] == "pending" ? :accepted : :ok
     end
 
     def allowance
@@ -108,13 +126,13 @@ module ::DiscourseVsSchematics
       version
     end
 
-    def draft(turn, building)
+    def draft(turn)
       {
         id: turn.id,
         version: turn.game_version,
         name: turn.plan.fetch("name"),
         conversation: turn.conversation,
-        preview: building.preview
+        preview: turn.blueprint.preview
       }
     end
 
