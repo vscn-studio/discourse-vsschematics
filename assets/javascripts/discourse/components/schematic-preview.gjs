@@ -13,25 +13,42 @@ let cardQueue = Promise.resolve();
 
 export default class SchematicPreview extends Component {
   @tracked state = "loading";
+  @tracked missingTextures = 0;
   view;
   pointer;
 
-  mount = modifier((canvas, [blueprint, interactive]) => {
+  mount = modifier((canvas, [blueprint, interactive, draft, assets]) => {
     const controller = new AbortController();
     const { signal } = controller;
     let resize;
     this.state = "loading";
+    this.missingTextures = 0;
     const load = async () => {
       try {
         signal.throwIfAborted();
-        const url = getURL("/plugins/discourse-vsschematics/preview/viewer.js");
-        const { createPreview } = await import(/* webpackIgnore: true */ url);
-        const view = await createPreview(
-          canvas,
-          getURL("/schematics/" + blueprint.id + "/assets/"),
-          blueprint.manifest,
-          signal
-        );
+        const base = "/plugins/discourse-vsschematics/preview/";
+        let view;
+        if (draft) {
+          const url = getURL(base + "local-building.js");
+          const { createLocalPreview } = await import(
+            /* webpackIgnore: true */ url
+          );
+          view = await createLocalPreview(
+            canvas,
+            draft.preview,
+            assets,
+            signal
+          );
+        } else {
+          const url = getURL(base + "viewer.js");
+          const { createPreview } = await import(/* webpackIgnore: true */ url);
+          view = await createPreview(
+            canvas,
+            getURL("/schematics/" + blueprint.id + "/assets/"),
+            blueprint.manifest,
+            signal
+          );
+        }
         if (signal.aborted || !interactive) {
           view.dispose();
         } else {
@@ -40,6 +57,7 @@ export default class SchematicPreview extends Component {
           resize.observe(canvas);
         }
         if (!signal.aborted) {
+          this.missingTextures = view.missingTextures || 0;
           this.state = "ready";
         }
       } catch (error) {
@@ -127,9 +145,9 @@ export default class SchematicPreview extends Component {
     <div class="vss-preview {{if @interactive 'vss-preview--interactive'}}">
       {{#if @interactive}}
         <canvas
-          aria-label={{@blueprint.manifest.name}}
+          aria-label={{if @draft @draft.name @blueprint.manifest.name}}
           role="img"
-          {{this.mount @blueprint true}}
+          {{this.mount @blueprint true @draft @assets}}
           {{on "pointerdown" this.down}}
           {{on "pointermove" this.move}}
           {{on "lostpointercapture" this.up}}
@@ -145,7 +163,11 @@ export default class SchematicPreview extends Component {
       {{#unless this.ready}}
         <span class="vss-preview-status" role="status">{{dIcon "cube"}}
           {{#if this.failed}}{{i18n
-              "vsschematics.preview_failed"
+              (if
+                @draft
+                "vsschematics.ai.preview_failed"
+                "vsschematics.preview_failed"
+              )
             }}{{else}}{{i18n "vsschematics.preview_loading"}}{{/if}}
         </span>
       {{/unless}}
@@ -185,5 +207,11 @@ export default class SchematicPreview extends Component {
         {{/if}}
       {{/if}}
     </div>
+    {{#if this.missingTextures}}
+      <p class="vss-muted" role="status">{{i18n
+          "vsschematics.ai.missing_textures"
+          count=this.missingTextures
+        }}</p>
+    {{/if}}
   </template>
 }

@@ -3,7 +3,7 @@
 require "rails_helper"
 
 RSpec.describe "Vintage Story blueprint gallery admin settings" do
-  it "shows the localized plugin and its single enable switch in each admin locale" do
+  it "shows the localized enable switch and AI Builder settings in each admin locale" do
     admin = Fabricate(:admin)
     sign_in(admin)
     plugin_name = DiscourseVsSchematics::PLUGIN_NAME
@@ -17,12 +17,13 @@ RSpec.describe "Vintage Story blueprint gallery admin settings" do
       get "/admin/plugins.json"
       expect(response).to have_http_status(:ok)
       plugin = response.parsed_body.fetch("plugins").find { |entry| entry["name"] == plugin_name }
-      expect(plugin).to include("humanized_name" => title, "has_only_enabled_setting" => true)
+      expect(plugin).to include("humanized_name" => title, "has_only_enabled_setting" => false)
 
       get "/admin/site_settings.json", params: { plugin: plugin_name }
       expect(response).to have_http_status(:ok)
       settings = response.parsed_body.fetch("site_settings").select { |entry| entry["plugin"] == plugin_name }
-      expect(settings.sole).to include(
+      expect(settings.map { |s| s.fetch("setting") }).to include("vsschematics_ai_daily_limit", "vsschematics_ai_model_id")
+      expect(settings.find { |s| s["setting"] == "vsschematics_enabled" }).to include(
         "setting" => "vsschematics_enabled",
         "category" => "discourse_vsschematics",
         "humanized_name" => switch,

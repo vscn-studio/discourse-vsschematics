@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="VintagestoryAPI" HintPath="$(GameDir)/VintagestoryAPI.dll" Private="false" />
+    <Reference Include="Newtonsoft.Json" HintPath="$(GameDir)/Lib/Newtonsoft.Json.dll" Private="false" />
+  </ItemGroup>
+</Project>

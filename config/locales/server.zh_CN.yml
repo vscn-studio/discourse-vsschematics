@@ -1,8 +1,20 @@
 zh_CN:
   site_settings:
     vsschematics_enabled: "启用 /schematics 复古物语建筑蓝图库。"
+    vsschematics_ai_daily_limit: "每位用户每天可成功生成或修改蓝图的次数。按 UTC 自然日重置。"
+    vsschematics_ai_model_id: "AI建筑使用的 Discourse AI 模型 ID。填 0 使用社区的默认模型。"
   vsschematics:
     enable_gallery: "启用复古物语建筑蓝图库"
+    ai_daily_limit: "AI建筑每日额度"
+    ai_model_id: "AI建筑社区模型 ID"
+    ai_errors:
+      no_model: "社区模型尚未配置，请选择自定义模型或联系管理员。"
+      custom_config: "请填写有效的 HTTPS 接口地址和模型 ID。"
+      provider_failed: "模型未能完成请求，请检查模型配置、密钥或服务状态后重试。"
+      invalid_input: "请填写 1 至 2000 字的建筑描述，再提交生成。"
+      invalid_plan: "模型返回的建筑数据未通过该版本的校验。可调整描述后重试，本次未扣额度。"
+      quota: "今日额度已用完，UTC 零点重置。"
+      conflict: "这次生成仍在处理，或请求已过期。请稍后重试或重新打开页面。"
     errors:
       details: "请填写蓝图名称。名称、作者和简介须为有效文本，每项最多 512 KiB。"
       files: "请选择同一份轻量 3D 预览导出的全部文件。请检查是否有重名或多余文件。"

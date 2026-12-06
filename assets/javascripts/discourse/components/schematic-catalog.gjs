@@ -12,6 +12,7 @@ import { i18n } from "discourse-i18n";
 import SchematicUpload from "./modal/schematic-upload";
 import SchematicFavorite from "./schematic-favorite";
 import SchematicPreview from "./schematic-preview";
+import SchematicTabs from "./schematic-tabs";
 
 export default class SchematicCatalog extends Component {
   @service currentUser;
@@ -26,7 +27,10 @@ export default class SchematicCatalog extends Component {
 
   @action
   editSearch(event) {
-    this.searchDraft = { query: this.args.data.filters.q, text: event.target.value };
+    this.searchDraft = {
+      query: this.args.data.filters.q,
+      text: event.target.value,
+    };
   }
 
   get loginUrl() {
@@ -50,12 +54,6 @@ export default class SchematicCatalog extends Component {
     event.preventDefault();
     const q = new FormData(event.currentTarget).get("q").trim();
     this.router.transitionTo("schematics", { queryParams: { q, page: 1 } });
-  }
-
-  @action filter(favorites) {
-    this.router.transitionTo("schematics", {
-      queryParams: { favorites, page: 1 },
-    });
   }
 
   @action paginate(step) {
@@ -87,27 +85,9 @@ export default class SchematicCatalog extends Component {
         {{/if}}
       </header>
       <div class="vss-toolbar">
-        <div class="vss-tabs">
-          <button
-            type="button"
-            class={{unless @data.filters.favorites "active"}}
-            aria-pressed={{if @data.filters.favorites "false" "true"}}
-            {{on "click" (fn this.filter false)}}
-          >
-            {{i18n "vsschematics.all"}}
-          </button>
-          {{#if this.currentUser}}
-            <button
-              type="button"
-              class={{if @data.filters.favorites "active"}}
-              aria-pressed={{if @data.filters.favorites "true" "false"}}
-              {{on "click" (fn this.filter true)}}
-            >
-              {{dIcon "far-bookmark"}}
-              {{i18n "vsschematics.my_favorites"}}
-            </button>
-          {{/if}}
-        </div>
+        <SchematicTabs
+          @value={{if @data.filters.favorites "favorites" "all"}}
+        />
         <form role="search" class="vss-search" {{on "submit" this.search}}>
           <input
             type="search"

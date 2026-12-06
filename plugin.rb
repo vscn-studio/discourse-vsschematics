@@ -1,8 +1,8 @@
 # frozen_string_literal: true
 
 # name: discourse-vsschematics
-# about: Share Vintage Story blueprints and browse textured BuildWright 3D previews.
-# version: 0.1.0
+# about: Share Vintage Story blueprints, create buildings with AI, and explore textured 3D previews.
+# version: 0.2.0
 # authors: HansJack
 # url: https://github.com/vscn-studio/discourse-vsschematics
 # required_version: 2026.5.0

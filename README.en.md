@@ -12,6 +12,14 @@ Open `/schematics` on your Discourse forum to browse Vintage Story buildings sha
 - When signed in, select the bookmark on a card or detail page to save the blueprint. Select it again to remove it. You can also search within **My favorites**.
 - The detail page shows the blueprint author and the forum user who shared it. Uploaders can select **Edit blueprint details** or delete their own blueprints. Moderators and administrators can edit or delete any blueprint. Deletion also removes its files and favorites.
 
+## AI Builder
+
+1. Open **AI Builder** to the right of **My favorites** at `/schematics/ai`. Sign in and select the target game version. The plugin ships vanilla registry snapshots for stable 1.22.0 through 1.22.7 and 1.23.0-pre.1 through pre.3. The model can look up block and item IDs, English and Chinese names, variants, materials, behaviors, and stack sizes for the selected version.
+2. Use the community model or enter a public OpenAI-compatible HTTPS endpoint reachable from the forum, a model ID, and any required API key. Both a base URL ending in `/v1` and a full `/chat/completions` URL are supported. The forum sends the design request, conversation, and relevant registry data to the selected service. The custom API key is used for requests from the current page session.
+3. Ask for a 7 × 9 oak cabin with a south-facing door. Follow up with changes such as a chiseled granite windowsill or a chest containing three sticks. Each member has three successful generations or revisions per day by default, shared across both model options. The allowance resets at midnight UTC.
+4. Select the local Vintage Story installation or its `assets` directory. The browser reads shapes and PNG textures on the device. Browsers with persistent directory handles can reconnect to the previous folder. With the directory-input fallback, choose the folder again when reopening the page. Missing textures use material colors, and dynamic shapes may use their selection boxes.
+5. Inspect the preview and download the `.vsbp` to open in BuildWright. Files preserve fluid layers, face decorations, ordinary chest inventories, and 16³ chisel cuboids. Only the author can access a draft or download it. To share the result, open it in the game and use the gallery export workflow below.
+
 ## Share a blueprint from the game
 
 1. Use a BuildWright version that supports lightweight 3D preview exports. In the blueprint library, workbench, or editor, open **Save / Export** and select **Export files (lightweight 3D preview)**.
@@ -62,15 +70,17 @@ RAILS_ENV=development LOAD_PLUGINS=1 bundle exec rake db:migrate
 
 ## Site settings and backups
 
-Find **Vintage Story Blueprint Gallery** in the admin plugin list and use the switch on that row to enable or disable it. The switch (`vsschematics_enabled`) is on by default and controls the sidebar link, gallery pages, and file endpoints.
+Open **Vintage Story Blueprint Gallery** settings in the admin plugin list. The `vsschematics_enabled` switch is on by default and controls the sidebar link, gallery, AI Builder, and file endpoints. Set the daily allowance per member with `vsschematics_ai_daily_limit`. To offer a community model, enable Discourse AI and configure its default text model, or set `vsschematics_ai_model_id` to an existing model’s numeric ID. A value of 0 follows the Discourse AI default. The custom endpoint option also works independently.
 
 If an upload returns HTTP 413, check the reverse proxy's request body limit. It must accommodate the entire export plus multipart form overhead. The forum stores blueprints, meshes, atlases, metadata, and favorites in PostgreSQL. Restoring the database backup restores the gallery.
 
 ## Development checks
 
-From the Discourse source root, migrate the test database and run the request specs. They cover folder uploads, rejection of damaged files, original file downloads, favorites, and deletion permissions.
+To regenerate a patch's metadata from a clean vanilla installation, run `./script/catalog/export.ps1 -GameDir 'path/to/game'` from the plugin directory. The exporter uses .NET 10 and a temporary server data directory and writes the registry into `data/catalog`. Forum installations read the bundled snapshots directly.
+
+From the Discourse source root, migrate the test database and run the plugin specs. They cover gallery uploads, file validation, favorites, ownership, versioned registries, AI generation, private downloads, and daily quotas.
 
 ```sh
 RAILS_ENV=test LOAD_PLUGINS=1 bundle exec rake db:migrate
-RAILS_ENV=test LOAD_PLUGINS=1 bundle exec rspec plugins/discourse-vsschematics/spec/requests
+RAILS_ENV=test LOAD_PLUGINS=1 bundle exec rspec plugins/discourse-vsschematics/spec
 ```

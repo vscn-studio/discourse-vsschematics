@@ -1,8 +1,20 @@
 en:
   site_settings:
     vsschematics_enabled: "Enable the Vintage Story blueprint gallery at /schematics."
+    vsschematics_ai_daily_limit: "Successful generations or revisions per member per UTC calendar day."
+    vsschematics_ai_model_id: "Discourse AI model ID for AI Builder. Use 0 for the community default."
   vsschematics:
     enable_gallery: "Enable the Vintage Story Blueprint Gallery"
+    ai_daily_limit: "AI Builder daily allowance"
+    ai_model_id: "AI Builder community model ID"
+    ai_errors:
+      no_model: "The community model is unavailable. Select a custom model or contact an administrator."
+      custom_config: "Enter a valid HTTPS endpoint and a model ID."
+      provider_failed: "The model request failed. Check the model, key or service status and retry."
+      invalid_input: "Enter a building description of 1 to 2000 characters."
+      invalid_plan: "The model produced a design that does not validate for this version. Revise your description and retry. No quota was used."
+      quota: "Today's allowance has been used. It resets at midnight UTC."
+      conflict: "This generation is still running or has expired. Retry shortly or reopen the page."
     errors:
       details: "Enter a blueprint name. The name, author, and description must be valid text, up to 512 KiB each."
       files: "Select all files from a single lightweight 3D preview export. Check for duplicate or unexpected files."

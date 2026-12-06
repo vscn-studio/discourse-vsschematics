@@ -4,6 +4,11 @@ DiscourseVsSchematics::Engine.routes.draw do
   get "/" => "blueprints#page"
   get "/catalog" => "blueprints#index"
   post "/publish" => "blueprints#create"
+  get "/ai" => "ai_buildings#page"
+  get "/ai/workspace" => "ai_buildings#workspace"
+  get "/ai/quota" => "ai_buildings#quota"
+  post "/ai/generate" => "ai_buildings#generate"
+  get "/ai/:id/download" => "ai_buildings#download", constraints: { id: /\d+/ }
   scope "/:id", constraints: { id: /\d+/ } do
     get "/" => "blueprints#page"
     get "/details" => "blueprints#show"
