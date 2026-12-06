@@ -6,25 +6,32 @@ module Jobs
 
     def execute(args)
       turns = ::DiscourseVsSchematics::AiTurn
-      turn = turns.find_by(id: args[:turn_id])
+      turn = turns.restartable.find_by(id: args[:turn_id])
       return unless turn
 
-      now = Time.current
-      claimed = turns.live(now).where(id: turn.id, started_at: nil)
-      return if claimed.update_all(started_at: now, updated_at: now).zero?
-
-      result = generate(turn, args[:custom])
-      turns.live.where(id: turn.id).update_all(result.merge(updated_at: Time.current))
+      turn.with_generation_lock do
+        now = Time.current
+        candidate = turns.restartable(now).where(id: turn.id)
+        next if candidate.update_all(started_at: now, updated_at: now).zero?
+        attempt = turns.pending.where(id: turn.id, started_at: now)
+        result = generate(turn, args[:custom]) do
+          # Refresh the reservation before each model round, including catalog lookups.
+          return if attempt.merge(turns.live).update_all(updated_at: Time.current).zero?
+        end
+        attempt.merge(turns.live).update_all(result.merge(updated_at: Time.current))
+      end
     end
 
     private
 
-    def generate(turn, token)
-      return { error_code: "expired" } unless SiteSetting.vsschematics_enabled
+    def generate(turn, token, &progress)
+      return { error_code: "plugin_disabled" } unless SiteSetting.vsschematics_enabled
       provider = ::DiscourseVsSchematics::AiProvider.for_job(turn, token)
       catalog = ::DiscourseVsSchematics::GameCatalog.for(turn.game_version)
       building =
-        ::DiscourseVsSchematics::AiDesigner.generate(catalog, provider, turn.prompt, turn.parent)
+        ::DiscourseVsSchematics::AiDesigner.generate(
+          catalog, provider, turn.prompt, turn.parent, &progress
+        )
       { plan: building.plan }
     rescue ::DiscourseVsSchematics::AiProvider::TimedOut
       { error_code: "provider_timeout" }

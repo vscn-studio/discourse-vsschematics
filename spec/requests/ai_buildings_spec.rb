@@ -14,6 +14,7 @@ RSpec.describe "Vintage Story AI Builder" do
   end
   let(:turns) { DiscourseVsSchematics::AiTurn }
   let(:worker) { Jobs::VsschematicsGenerateBlueprint }
+  let(:checker) { Jobs::VsschematicsCheckGeneration }
   let(:options) do
     { mode: "community", prompt: "Build a cabin", version: "1.22.7", request_id: SecureRandom.uuid }
   end
@@ -104,7 +105,7 @@ RSpec.describe "Vintage Story AI Builder" do
     SiteSetting.vsschematics_ai_daily_limit = 1
     generate
     expect(response).to have_http_status(:accepted)
-    expect(response.parsed_body).to include("status" => "pending", "remaining" => 0)
+    expect(response.parsed_body).to include("status" => "pending", "phase" => "queued", "remaining" => 0)
     generate
     expect(response).to have_http_status(:accepted)
     expect(worker.jobs.size).to eq(1)
@@ -143,9 +144,12 @@ RSpec.describe "Vintage Story AI Builder" do
     abandoned = turns.sole
     abandoned.update!(updated_at: (turns::PENDING_LIFETIME + 1.minute).ago)
     check_generation
-    expect(response.parsed_body).to include("status" => "failed", "remaining" => 1)
+    expect(response.parsed_body).to include("error_code" => "queue_timeout", "remaining" => 1)
     perform_job
     expect(provider).not_to have_received(:complete)
+    abandoned.update_columns(started_at: 1.hour.ago)
+    check_generation
+    expect(response.parsed_body).to include("error_code" => "worker_interrupted", "remaining" => 1)
     allow(provider).to receive(:complete).and_return('{"name":"broken"}')
     generate_and_finish(options.merge(request_id: SecureRandom.uuid))
     expect(response.parsed_body).to include("status" => "failed", "remaining" => 1)
@@ -157,6 +161,7 @@ RSpec.describe "Vintage Story AI Builder" do
 
   it "returns the allowance if the queue cannot accept the job" do
     sign_in(user)
+    allow(checker).to receive(:schedule).and_raise(IOError)
     allow(Jobs).to receive(:enqueue).and_call_original
     allow(Jobs).to receive(:enqueue).with(:vsschematics_generate_blueprint, anything).and_raise(
       IOError
@@ -164,6 +169,82 @@ RSpec.describe "Vintage Story AI Builder" do
     generate
     expect(response.parsed_body).to include("status" => "failed", "remaining" => 3)
     expect(turns.sole.error_code).to eq("queue_failed")
+  end
+
+  it "recovers a lost delivery and respects a live worker's database session" do
+    sign_in(user)
+    generate
+    original = worker.jobs.sole.fetch("args").sole.with_indifferent_access
+    recovery = checker.jobs.sole.fetch("args").sole.with_indifferent_access
+    turn = turns.sole
+    turn.update!(started_at: 4.minutes.ago, updated_at: 4.minutes.ago)
+
+    # Rails transactional fixtures can share a connection across test threads.
+    # Open a separate PostgreSQL session, as a second Sidekiq process would.
+    config = ActiveRecord::Base.connection.raw_connection.conninfo_hash.compact_blank
+    PG.connect(config) do |other_worker|
+      other_worker.exec_params(
+        "SELECT pg_advisory_lock(hashtextextended($1, 0))",
+        ["vsschematics:ai-turn:#{turn.id}"]
+      )
+      check_generation
+      expect(response.parsed_body.fetch("phase")).to eq("running")
+      checker.new.execute(recovery)
+      worker.new.execute(original)
+      expect(worker.jobs.size).to eq(1)
+      expect(provider).not_to have_received(:complete)
+    end
+
+    checker.new.execute(recovery)
+    expect(worker.jobs.size).to eq(2)
+    perform_job
+    worker.new.execute(original)
+    expect(provider).to have_received(:complete).once
+    expect { checker.new.execute(recovery) }.not_to change { checker.jobs.size }
+    check_generation
+    expect(response.parsed_body).to include("status" => "completed", "remaining" => 2)
+  end
+
+  it "runs when either immediate delivery or scheduling succeeds" do
+    sign_in(user)
+    allow(Jobs).to receive(:enqueue).and_call_original
+    allow(Jobs).to receive(:enqueue).with(:vsschematics_generate_blueprint, anything).and_raise(IOError)
+    generate
+    expect(response).to have_http_status(:accepted)
+    recovery = checker.jobs.sole.fetch("args").sole.with_indifferent_access
+    allow(Jobs).to receive(:enqueue).with(:vsschematics_generate_blueprint, anything).and_call_original
+    checker.new.execute(recovery)
+    perform_job
+    check_generation
+    expect(response.parsed_body).to include("status" => "completed", "remaining" => 2)
+
+    allow(checker).to receive(:schedule).and_raise(IOError)
+    generate_and_finish(options.merge(request_id: SecureRandom.uuid))
+    expect(response.parsed_body).to include("status" => "completed", "remaining" => 1)
+  end
+
+  it "identifies paused, unstaffed and backlogged queues before the reservation expires" do
+    sign_in(user)
+    generate
+    turn = turns.sole
+    turn.update!(created_at: 5.minutes.ago)
+    allow(Discourse).to receive(:cache).and_return(ActiveSupport::Cache::MemoryStore.new)
+    allow(Sidekiq).to receive(:paused?).and_return(true)
+    check_generation
+    expect(response.parsed_body).to include("phase" => "queue_paused", "status" => "pending")
+    Discourse.cache.clear
+    allow(Sidekiq).to receive(:paused?).and_return(false)
+    allow(Sidekiq::ProcessSet).to receive(:new).with(false).and_return([])
+    check_generation
+    expect(response.parsed_body.fetch("phase")).to eq("queue_offline")
+    Discourse.cache.clear
+    server = instance_double(Sidekiq::Process, queues: %w[default], stopping?: false)
+    allow(Sidekiq::ProcessSet).to receive(:new).with(false).and_return([server])
+    check_generation
+    expect(response.parsed_body.fetch("phase")).to eq("queue_delayed")
+    turn.update!(started_at: 4.minutes.ago, updated_at: 4.minutes.ago)
+    check_generation
+    expect(response.parsed_body.fetch("phase")).to eq("recovering")
   end
 
   it "uses a member's custom endpoint and leaves credentials out of stored drafts and responses" do
@@ -187,7 +268,9 @@ RSpec.describe "Vintage Story AI Builder" do
     )
     expect(response).to have_http_status(:accepted)
     expect(worker.jobs.sole.to_json).not_to include("test-secret")
+    expect(checker.jobs.sole.to_json).not_to include("test-secret")
     expect(endpoint).not_to have_been_requested
+    checker.new.execute(checker.jobs.sole.fetch("args").sole.with_indifferent_access)
     perform_job
     check_generation
     expect(response).to have_http_status(:ok)

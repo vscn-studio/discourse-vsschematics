@@ -1,6 +1,7 @@
 import { click, fillIn, visit, waitFor } from "@ember/test-helpers";
 import { test } from "qunit";
 import { acceptance } from "discourse/tests/helpers/qunit-helpers";
+import { i18n } from "discourse-i18n";
 
 acceptance("AI blueprint background generation", function (needs) {
   const prompt = "Build a museum";
@@ -20,6 +21,7 @@ acceptance("AI blueprint background generation", function (needs) {
         generation: submissions
           ? {
               status: "pending",
+              phase: "running",
               request_id: requestId,
               prompt,
               version: "1.22.7",
@@ -32,6 +34,7 @@ acceptance("AI blueprint background generation", function (needs) {
       requestId = helper.parsePostData(request.requestBody).request_id;
       return helper.response(202, {
         status: "pending",
+        phase: "queued",
         request_id: requestId,
         remaining: 2,
       });
@@ -55,10 +58,13 @@ acceptance("AI blueprint background generation", function (needs) {
     const form = ".vss-ai-chat form";
     await fillIn(`${form} textarea`, prompt);
     await click(`${form} button[type=submit]`);
-    assert.dom(`${form} [role=status]`).exists();
+    assert.dom(`${form} [role=status]`).hasText(i18n("vsschematics.ai.queued"));
 
     await visit("/schematics");
     await visit("/schematics/ai");
+    assert
+      .dom(`${form} [role=status]`)
+      .hasText(i18n("vsschematics.ai.running"));
     assert.dom(`${form} textarea`).isDisabled();
     assert.dom(`${form} textarea`).hasValue(prompt);
     await waitFor(`${form} [role=alert]`, { timeout: 8000 });

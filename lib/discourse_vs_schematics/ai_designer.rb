@@ -34,6 +34,7 @@ module ::DiscourseVsSchematics
       }
       messages = [{ type: :user, content: JSON.generate(input) }]
       3.times do |round|
+        yield if block_given?
         raw = provider.complete(INSTRUCTIONS, messages)
         raise AiBlueprint::Invalid unless raw.is_a?(String) && raw.bytesize <= 128 * 1024
         json = raw.strip.sub(/\A```(?:json)?\s*/i, "").sub(/\s*```\z/, "")

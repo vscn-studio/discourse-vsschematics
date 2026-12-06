@@ -16,6 +16,8 @@ module ::DiscourseVsSchematics
     # Allow for up to three model calls, including slow reasoning models.
     PENDING_LIFETIME = 30.minutes
     scope :live, ->(now = Time.now.utc) { pending.where(updated_at: (now - PENDING_LIFETIME)..) }
+    scope :restartable,
+          ->(now = Time.now.utc) { live(now).where(created_at: (now - PENDING_LIFETIME)..) }
 
     def self.remaining(user, now = Time.now.utc)
       active = where(user: user, created_at: now.beginning_of_day...now.tomorrow.beginning_of_day)
@@ -47,8 +49,28 @@ module ::DiscourseVsSchematics
     end
 
     def failure
+      # Older workers persisted "expired" only when they found the plugin disabled.
+      return "plugin_disabled" if error_code == "expired"
       return error_code if error_code
-      "expired" if plan.nil? && updated_at < Time.now.utc - PENDING_LIFETIME
+      return if plan || updated_at >= Time.now.utc - PENDING_LIFETIME
+      started_at ? "worker_interrupted" : "queue_timeout"
+    end
+
+    # A worker can be killed during a model call. PostgreSQL releases its session lock on
+    # disconnect, so a redelivered job can take over without racing a worker that is still alive.
+    def with_generation_lock
+      self.class.uncached do
+        self.class.connection_pool.with_connection do |connection|
+          key = connection.quote("vsschematics:ai-turn:#{id}")
+          lock_id = "hashtextextended(#{key}, 0)"
+          return unless connection.select_value("SELECT pg_try_advisory_lock(#{lock_id})")
+          begin
+            yield
+          ensure
+            connection.select_value("SELECT pg_advisory_unlock(#{lock_id})")
+          end
+        end
+      end
     end
 
     def conversation

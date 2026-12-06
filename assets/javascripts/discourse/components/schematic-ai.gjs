@@ -31,6 +31,7 @@ export default class SchematicAi extends Component {
   @tracked assets;
   @tracked switchingVersion = false;
   @tracked generating = false;
+  @tracked phase;
   @tracked error;
   requestId;
   pollTimer;
@@ -47,6 +48,10 @@ export default class SchematicAi extends Component {
 
   get busy() {
     return this.switchingVersion || this.generating;
+  }
+
+  get progressLabel() {
+    return `vsschematics.ai.${this.phase || "background"}`;
   }
 
   get settingsKey() {
@@ -160,8 +165,11 @@ export default class SchematicAi extends Component {
 
   restoreGeneration(generation) {
     this.prompt = generation?.prompt || "";
-    this.error = generation?.error;
+    this.error = generation?.error
+      ? i18n("vsschematics.ai.last_error", { error: generation.error })
+      : null;
     this.generating = generation?.status === "pending";
+    this.phase = generation?.phase;
     this.requestId = this.generating ? generation.request_id : null;
     if (this.generating) {
       this.schedulePoll();
@@ -190,6 +198,7 @@ export default class SchematicAi extends Component {
   applyGeneration(result) {
     this.remaining = result.remaining;
     this.error = result.error;
+    this.phase = result.phase;
     if (result.status === "pending") {
       this.schedulePoll();
       return;
@@ -232,6 +241,7 @@ export default class SchematicAi extends Component {
       return;
     }
     this.generating = true;
+    this.phase = null;
     this.error = null;
     try {
       this.requestId ||= crypto.randomUUID();
@@ -398,7 +408,7 @@ export default class SchematicAi extends Component {
                 {{/if}}
               </div>
               {{#if this.generating}}<p class="vss-muted" role="status">{{i18n
-                    "vsschematics.ai.background"
+                    this.progressLabel
                   }}</p>{{/if}}
               {{#if this.error}}<p
                   class="vss-error"

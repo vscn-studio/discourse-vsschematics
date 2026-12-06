@@ -81,13 +81,18 @@ module ::DiscourseVsSchematics
     private
 
     def enqueue_generation(turn, provider)
-      ::Jobs.enqueue(
-        :vsschematics_generate_blueprint,
-        turn_id: turn.id,
-        custom: provider.job_token(turn)
-      )
+      payload = { turn_id: turn.id, custom: provider.job_token(turn) }
+      begin
+        check = ::Jobs::VsschematicsCheckGeneration.schedule(payload)
+      rescue StandardError => e
+        Rails.logger.warn(
+          "[vsschematics] Could not schedule recovery for generation #{turn.id} (#{e.class.name})"
+        )
+      end
+      ::Jobs.enqueue(:vsschematics_generate_blueprint, payload)
     rescue StandardError => e
       Rails.logger.warn("[vsschematics] Could not queue generation #{turn.id} (#{e.class.name})")
+      return if check
       AiTurn.pending.where(id: turn.id, started_at: nil).update_all(
         error_code: "queue_failed",
         updated_at: Time.current
@@ -98,9 +103,24 @@ module ::DiscourseVsSchematics
       result = { request_id: turn.request_id }
       return result.merge(status: "completed") if turn.plan
       if (reason = turn.failure)
-        return result.merge(status: "failed", error: I18n.t("vsschematics.ai_errors.#{reason}"))
+        return result.merge(
+          status: "failed",
+          error_code: reason,
+          error: I18n.t("vsschematics.ai_errors.#{reason}", request_id: turn.request_id)
+        )
       end
-      result.merge(status: "pending")
+      result.merge(status: "pending", phase: pending_phase(turn))
+    end
+
+    def pending_phase(turn)
+      recent = ::Jobs::VsschematicsCheckGeneration::INTERVAL.ago
+      if turn.started_at
+        return "running" if turn.updated_at >= recent || !turn.with_generation_lock { true }
+      elsif turn.created_at >= recent
+        return "queued"
+      end
+      phase = ::Jobs::VsschematicsCheckGeneration.queue_phase
+      turn.started_at && phase == "queue_delayed" ? "recovering" : phase
     end
 
     def render_generation(turn)
