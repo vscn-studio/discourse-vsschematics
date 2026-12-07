@@ -32,4 +32,17 @@ RSpec.describe DiscourseVsSchematics::AiProvider do
     expect { read(["data: " + "x" * described_class::MAX_BODY_BYTES]) }.to raise_error(described_class::Failed)
     expect { read(["data: {\"error\":{}}\n\n"]) }.to raise_error(described_class::Failed)
   end
+
+  it "reads visible content parts in order and retains the last delta at the output limit" do
+    first = event({ content: [
+      { type: "reasoning", text: "internal" }, { type: "text", text: "万物" }
+    ] })
+    last = event({ content: [{ type: "text", text: "典藏馆" }] }, finish: "length")
+    signals = 0
+    expect { read([first, last]) { signals += 1 } }.to raise_error(described_class::OutputLimit) do |e|
+      expect(e.content).to eq("万物典藏馆")
+    end
+    expect(signals).to eq(1)
+    expect(read([first, event({ content: "典藏馆" }, finish: "stop")])).to eq("万物典藏馆")
+  end
 end

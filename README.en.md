@@ -83,7 +83,7 @@ The plugin setting `vsschematics_ai_initial_credits` controls the one-time grant
 | `vsschematics_ai_streaming` | On | Receive the response incrementally. If a custom endpoint explicitly rejects streaming, the plugin requests ordinary JSON within the same deadline. |
 | `vsschematics_ai_max_output_tokens` | 4096 | Output budget per call, from 512 to 16384 tokens. Community models also respect their own output limit. |
 | `vsschematics_ai_lookup_rounds` | 1 | Additional material lookup rounds, from 0 to 2. Set to 0 to use the initial palette only. |
-| `vsschematics_ai_repair_attempts` | 1 | Number of corrections the model may make after validation fails, from 0 to 2. |
+| `vsschematics_ai_repair_attempts` | 1 | Automatic retries per generation, from 0 to 2. The model can continue from the last complete placement or correct a validation error. |
 | `vsschematics_ai_default_detail` | `balanced` | Initial detail for new designs. Choices are `simple`, `balanced` and `detailed`. |
 
 AI Builder normalizes material code casing, missing `game:` prefixes and reversed cuboid corners. When the model corrects a blueprint, it receives candidate materials from the selected game version. If validation still fails, AI Builder keeps the description and displays the reason.

@@ -3,25 +3,26 @@
 module ::DiscourseVsSchematics
   class AiDesigner
     DETAIL_LEVELS = {
-      "simple" => "Use a compact footprint and few cuboid fills. Prioritize the requested silhouette and function.",
+      "simple" => "Keep the requested dimensions and function. Use a few large cuboid fills and simplify small details.",
       "balanced" => "Define a recognizable silhouette, structural frame, entrances and a usable interior.",
       "detailed" => "Add depth to the facade, vary the roofline and furnish spaces for their purpose. Use repeated cuboids for trim, beams and recessed windows."
     }.freeze
-    MAX_RESPONSE_BYTES = 128 * 1024
 
     INSTRUCTIONS = <<~TEXT.freeze
-      Design buildable Vintage Story blueprints. Reply in the builder's language. Output one JSON object.
+      Design buildable Vintage Story blueprints. Reply in the builder's language. Output one compact JSON object, without prose or Markdown.
+      The forum creates the downloadable .vsbp from your operations.
       The catalog is for the selected game version. Use exact namespaced codes from its rows.
       To find additional blocks, items, orientations or traits, first return {"lookup":[{"q":"oak stairs","kind":"block"},{"q":"stick","kind":"item"}]}.
       Prefer the supplied palette. Only request a lookup for missing materials, up to 8 short English or Chinese queries per round.
       lookup_rounds_left gives the remaining budget. With zero left, finish using known codes.
       On a correction, use the exact codes in material_suggestions or the supplied catalog. Check every occurrence.
-      A finished design has a name (1 to 100 characters), a reply describing the change (1 to 1600 characters),
-      and an operations array. Example: {"name":"Oak platform","reply":"An oak floor.","operations":[{"block":"game:planks-oak-ns","from":[0,0,0],"to":[4,0,4]}]}.
+      For a finished design write name (1 to 100 characters), a short reply (1 to 1600 characters),
+      then the operations array last. Example: {"name":"Oak platform","reply":"An oak floor.","operations":[["game:planks-oak-ns",0,0,0,4,0,4]]}.
       For a revision, you may return "append_operations" instead of "operations" to overlay changes on the previous plan.
       Otherwise return the complete design. Preserve previous work unless asked to change it.
-      Each operation fills one inclusive cuboid. Combine adjacent fills so the whole design fits in the response.
-      Coordinates are [x,y,z], y points up, 0..63 per axis. Omit to for one block. Later fills overwrite
+      Use [block,x,y,z] for one block or [block,x1,y1,z1,x2,y2,z2] for an inclusive cuboid.
+      Combine adjacent fills. For contents, voxels or face use an object with block, from and optional to.
+      Coordinates are [x,y,z], y points up, 0..63 per axis. Later fills overwrite
       earlier ones. Use game:air to carve rooms, windows or openings. Fluids have their own layer.
       For a catalog block with Decor behavior, set "face" to north/east/south/west/up/down.
       Its coordinates refer to the supporting solid block. Place the support in the design too.
@@ -34,7 +35,7 @@ module ::DiscourseVsSchematics
       "contents":[{"item":"game:stick","count":3}]. A stack may use "block" instead of "item".
       Allow 16 stacks per chest and respect catalog stack limits. Standalone items go in chests.
       For a single game:chiseledblock, include "voxels":[{"block":"game:cobblestone-granite","from":[0,0,0],"to":[15,7,15]}].
-      Voxel cuboids use inclusive local 0..15 coordinates, up to 64 per chiseled block.
+      Voxel cuboids use the object form and inclusive local 0..15 coordinates, up to 64 per chiseled block.
       Use the exact version's registered variants for stairs, slabs, roofing, light sources and other special blocks.
     TEXT
 
@@ -53,15 +54,23 @@ module ::DiscourseVsSchematics
         catalog: palette.map { |r| r.slice(*GameCatalog::PALETTE_FIELDS) }
       }
       messages = [{ type: :user, content: JSON.generate(input) }]
+      response = AiDesignResponse.new
       phase = "running"
       loop do
         yield phase if block_given?
-        raw = provider.complete(INSTRUCTIONS, messages) do
-          yield "receiving" if phase == "running" && block_given?
+        limited = false
+        begin
+          raw = provider.complete(INSTRUCTIONS, messages) do
+            yield "receiving" if phase == "running" && block_given?
+          end
+        rescue AiProvider::OutputLimit => e
+          limited = true
+          raw = e.content
         end
         materials = []
+        output = nil
         begin
-          output = parse(raw)
+          output = response.parse(raw, limited: limited)
           unless output.is_a?(Hash) && output.key?("lookup")
             materials = normalize_operations(output)
             return AiBlueprint.new(expand_revision(output, parent), catalog)
@@ -78,34 +87,33 @@ module ::DiscourseVsSchematics
           repair_attempts -= 1
           phase = "repairing"
           feedback = { correct_design: e.message, lookup_rounds_left: lookup_rounds }
-          suggestions = material_suggestions(catalog, materials)
-          feedback[:material_suggestions] = suggestions unless suggestions.empty?
+          if (prefix = response.partial)
+            phase = "continuing"
+            output = prefix
+            feedback[:completed_operations] = (prefix["operations"] || prefix.fetch("append_operations")).size
+            feedback[:correct_design] +=
+              ' Return {"remaining_operations":[...]} with only the missing fills, starting with the interrupted one.' \
+              " Return an empty list only if the design is finished. You may also return a complete replacement design."
+          else
+            suggestions = material_suggestions(catalog, materials)
+            feedback[:material_suggestions] = suggestions unless suggestions.empty?
+          end
         end
-        prior = raw.is_a?(String) ? raw.byteslice(0, 48_000).force_encoding("UTF-8").scrub[0, 12_000] : ""
-        messages << { type: :model, content: prior } << { type: :user, content: JSON.generate(feedback) }
+        prior = output.nil? ? raw : JSON.generate(output)
+        messages << { type: :model, content: excerpt(prior) } << { type: :user, content: JSON.generate(feedback) }
       end
     end
 
-    def self.parse(raw)
-      unless raw.is_a?(String) && raw.bytesize <= MAX_RESPONSE_BYTES
-        raise AiBlueprint::Invalid.new("Return one compact blueprint JSON object.", reason: "json")
+    def self.excerpt(raw)
+      return "" unless raw.is_a?(String)
+      if raw.bytesize <= 48_000
+        text = raw.dup.force_encoding("UTF-8").scrub
+        return text if text.size <= 12_000
       end
-      text = raw.dup.force_encoding("UTF-8")
-      raise AiBlueprint::Invalid.new("Return UTF-8 JSON.", reason: "json") unless text.valid_encoding?
-      text = text.strip
-      # Strip prose or Markdown around one object. Retain all structural delimiters
-      # so multiple documents, array wrappers and truncated plans still fail validation.
-      unless text.start_with?("{") && text.end_with?("}")
-        first = text.index(/[{}\[\]]/)
-        last = text.rindex(/[{}\[\]]/)
-        text = text[first..last] if first && text[first] == "{" && text[last] == "}"
-      end
-      JSON.parse(text)
-    rescue JSON::ParserError
-      raise AiBlueprint::Invalid.new(
-        "The JSON was incomplete or malformed. Use fewer, larger cuboid fills and return one complete object.",
-        reason: "json"
-      )
+      window = [raw.bytesize, 24_000].min
+      head = raw.byteslice(0, window).force_encoding("UTF-8").scrub
+      tail = raw.byteslice(-window, window).force_encoding("UTF-8").scrub
+      "#{head[0, 6_000]}\n…\n#{tail[-6_000, 6_000]}"
     end
 
     # Normalize only freshly parsed model output, before merging a revision with its parent.
@@ -114,7 +122,12 @@ module ::DiscourseVsSchematics
       operations = output["append_operations"] || output["operations"]
       return [] unless operations.is_a?(Array) && operations.size <= AiBlueprint::MAX_OPERATIONS
       materials = []
-      operations.each do |op|
+      operations.each_with_index do |op, index|
+        if op.is_a?(Array) && [4, 7].include?(op.size)
+          fill = { "block" => op[0], "from" => op[1, 3] }
+          fill["to"] = op[4, 3] if op.size == 7
+          op = operations[index] = fill
+        end
         next unless op.is_a?(Hash)
         normalize_fill(op, materials)
         if op["voxels"].is_a?(Array)
@@ -179,7 +192,7 @@ module ::DiscourseVsSchematics
         { q: q["q"], matches: catalog.search(q["q"], q["kind"], limit: 8) }
       end
     end
-    private_class_method :parse, :normalize_operations, :normalize_fill, :normalize_code,
+    private_class_method :excerpt, :normalize_operations, :normalize_fill, :normalize_code,
                          :material_suggestions, :expand_revision, :lookup
   end
 end

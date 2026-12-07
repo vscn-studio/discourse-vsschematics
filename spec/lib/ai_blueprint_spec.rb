@@ -5,6 +5,8 @@ end
 require_relative "../../lib/discourse_vs_schematics/game_catalog"
 require_relative "../../lib/discourse_vs_schematics/schematic_tree"
 require_relative "../../lib/discourse_vs_schematics/ai_blueprint"
+require_relative "../../lib/discourse_vs_schematics/ai_provider"
+require_relative "../../lib/discourse_vs_schematics/ai_design_response"
 require_relative "../../lib/discourse_vs_schematics/ai_designer"
 
 RSpec.describe DiscourseVsSchematics::AiBlueprint do
@@ -255,5 +257,105 @@ RSpec.describe DiscourseVsSchematics::AiBlueprint do
     expect {
       designer.generate(catalog, provider, "hut", nil, repair_attempts: 0)
     }.to raise_error(described_class::Invalid)
+  end
+
+  it "resumes a cut-off museum at the last complete fill, including compact cuboids and nested data" do
+    provider = double
+    title = '万物典藏馆「{标本}」'
+    complete = [
+      ["game:stonebricks-granite", 0, 0, 0, 30, 0, 24],
+      { "block" => "game:chest-east", "from" => [12, 1, 22], "contents" => [{ "item" => "game:stick" }] }
+    ]
+    partial = { name: title, reply: '保留 "木架" 与 [展位]', operations: complete }.to_json.delete_suffix("]}")
+    expect(provider).to receive(:complete).ordered.and_return(
+      "<think>先比较 [两翼] 和 {\"布局\":1}。</think>\n```json\n#{partial},{\"block\":\"game:pla"
+    )
+    expect(provider).to receive(:complete).ordered do |_, messages|
+      feedback = JSON.parse(messages.last[:content])
+      expect(feedback.fetch("completed_operations")).to eq(2)
+      expect(feedback.fetch("correct_design")).to include("remaining_operations")
+      { remaining_operations: [["game:planks-oak-ns", 1, 1, 2]] }.to_json
+    end
+
+    building = DiscourseVsSchematics::AiDesigner.generate(
+      catalog, provider, "请生成可下载的万物典藏馆，31×25，六个展区。", nil, detail_level: "simple"
+    )
+    expect(building.dimensions).to eq(x: 31, y: 2, z: 25)
+    expect(building.plan.fetch("name")).to eq(title)
+    expect(building.plan.fetch("operations")).to eq([
+      { "block" => "game:stonebricks-granite", "from" => [0, 0, 0], "to" => [30, 0, 24] },
+      complete.last,
+      { "block" => "game:planks-oak-ns", "from" => [1, 1, 2] }
+    ])
+  end
+
+  it "reads the final JSON after a reasoning preamble containing brackets" do
+    provider = double
+    expect(provider).to receive(:complete).once.and_return(
+      "<think>Example: {\"operations\":[1]}</think>\n```json\n#{plan.to_json}\n```"
+    )
+    result = DiscourseVsSchematics::AiDesigner.generate(catalog, provider, "小屋", nil, repair_attempts: 0)
+    expect(result.plan).to eq(plan)
+  end
+
+  it "continues two truncated revision responses and appends each placement to the parent once" do
+    provider = double
+    previous = double(plan: plan, conversation: [])
+    additions = plan.fetch("operations").values_at(0, 2, 3)
+    first = { name: "改建", reply: "加盖展厅", append_operations: [additions.first] }.to_json.delete_suffix("]}")
+    second = { remaining_operations: [additions[1]] }.to_json.delete_suffix("]}")
+    expect(provider).to receive(:complete).ordered.and_raise(DiscourseVsSchematics::AiProvider::OutputLimit.new(first))
+    expect(provider).to receive(:complete).ordered do |_, messages|
+      expect(JSON.parse(messages.last.fetch(:content)).fetch("completed_operations")).to eq(1)
+      second + ',{"block":"game:chiseledblock","voxels":[{"block":"cut'
+    end
+    expect(provider).to receive(:complete).ordered do |_, messages|
+      expect(JSON.parse(messages[-2].fetch(:content)).fetch("append_operations")).to eq(additions.first(2))
+      { remaining_operations: [additions.last] }.to_json
+    end
+    building = DiscourseVsSchematics::AiDesigner.generate(catalog, provider, "加盖展厅", previous, repair_attempts: 2)
+    expect(building.plan.fetch("operations")).to eq(plan.fetch("operations") + additions)
+    expect(plan.fetch("operations").size).to eq(5)
+  end
+
+  it "accepts a complete replacement after truncation and validates materials in a continued design" do
+    provider = double
+    first = plan.merge("operations" => [["game:unregistered", 0, 0, 0]]).to_json.delete_suffix("]}")
+    allow(provider).to receive(:complete).and_return(first, { remaining_operations: [] }.to_json)
+    expect {
+      DiscourseVsSchematics::AiDesigner.generate(catalog, provider, "小屋", nil)
+    }.to raise_error(described_class::Invalid) { |e|
+      expect(e.details).to eq(reason: "unknown_block", code: "game:unregistered", operation: 1)
+    }
+    expect(provider).to receive(:complete).twice.and_return(first, plan.to_json)
+    expect(DiscourseVsSchematics::AiDesigner.generate(catalog, provider, "小屋", nil).plan).to eq(plan)
+  end
+
+  it "enforces the size and operation limits on the combined response" do
+    parser = DiscourseVsSchematics::AiDesignResponse.new
+    limit = described_class::MAX_OPERATIONS
+    fill = ["game:glass-plain", 0, 0, 0]
+    prefix = plan.merge("operations" => [fill] * limit).to_json.delete_suffix("]}")
+    expect { parser.parse(prefix) }.to raise_error(described_class::Invalid)
+    expect { parser.parse({ remaining_operations: [fill] }.to_json) }.to raise_error(described_class::Invalid) { |e|
+      expect(e.details).to eq(reason: "operations", limit: limit)
+    }
+
+    large = { "block" => "a" * (DiscourseVsSchematics::AiDesignResponse::MAX_BYTES / 2) }
+    prefix = plan.merge("operations" => [large]).to_json.delete_suffix("]}")
+    expect { parser.parse(prefix) }.to raise_error(described_class::Invalid)
+    expect { parser.parse({ remaining_operations: [large] }.to_json) }.to raise_error(described_class::Invalid)
+  end
+
+  it "never uses a reasoning-only reply, adjacent documents or an unsolicited remainder as a blueprint" do
+    provider = double
+    ["<think>#{plan.to_json}", plan.to_json + plan.to_json.chop, '{"remaining_operations":[]}'].each do |bad|
+      expect(provider).to receive(:complete).ordered.and_return(bad)
+      expect(provider).to receive(:complete).ordered do |_, messages|
+        expect(JSON.parse(messages.last.fetch(:content))).not_to have_key("completed_operations")
+        plan.to_json
+      end
+      expect(DiscourseVsSchematics::AiDesigner.generate(catalog, provider, "小屋", nil).plan).to eq(plan)
+    end
   end
 end

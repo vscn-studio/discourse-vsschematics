@@ -142,7 +142,14 @@ module ::DiscourseVsSchematics
       details = turn.validation_error.symbolize_keys
       problem = I18n.t("vsschematics.ai_validation.#{details.fetch(:reason)}", **details,
                        default: :"vsschematics.ai_validation.format")
-      key = details[:operation] ? "operation_error" : "design_error"
+      key =
+        if %w[json output_limit].include?(details[:reason])
+          "response_error"
+        elsif details[:operation]
+          "operation_error"
+        else
+          "design_error"
+        end
       I18n.t("vsschematics.ai_validation.#{key}", version: turn.game_version,
              operation: details[:operation], problem: problem)
     end

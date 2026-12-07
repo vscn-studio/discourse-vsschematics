@@ -83,7 +83,7 @@ RAILS_ENV=development LOAD_PLUGINS=1 bundle exec rake db:migrate
 | `vsschematics_ai_streaming` | 开启 | 逐段接收响应。自定义接口明确拒绝流式请求时，插件会在同一次调用时限内改用普通 JSON。 |
 | `vsschematics_ai_max_output_tokens` | 4096 | 单次输出预算，可设 512 至 16384。社区模型还会使用该模型自身的上限。 |
 | `vsschematics_ai_lookup_rounds` | 1 | 追加查表轮数，可设 0 至 2。设为 0 时使用首轮材料表。 |
-| `vsschematics_ai_repair_attempts` | 1 | 蓝图未通过校验时，允许模型按错误位置修正的次数，可设 0 至 2。 |
+| `vsschematics_ai_repair_attempts` | 1 | 每次生成允许自动重试的次数，可设 0 至 2。模型可以从最后一个完整的放置操作续写，也可以根据校验结果修正蓝图。 |
 | `vsschematics_ai_default_detail` | `balanced` | 新蓝图的默认细节，可选 `simple`（简洁）、`balanced`（标准）或 `detailed`（精细）。 |
 
 插件会自动整理材料编号的大小写、缺失的 `game:` 前缀和写反的长方体端点。模型纠错时会收到所选游戏版本中的候选材料。如果最终校验失败，AI建筑页面会保留描述并显示具体原因。

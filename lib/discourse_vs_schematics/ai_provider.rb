@@ -14,6 +14,14 @@ module ::DiscourseVsSchematics
     end
     class TimedOut < Failed
     end
+    class OutputLimit < Failed
+      attr_reader :content
+
+      def initialize(content)
+        super("Model output limit reached")
+        @content = content
+      end
+    end
 
     MAX_BODY_BYTES = 512 * 1024
     MAX_STREAM_BYTES = 16 * 1024 * 1024
@@ -115,13 +123,14 @@ module ::DiscourseVsSchematics
     def community_completion(instructions, messages, tokens, streaming, &on_content)
       limit = @community.max_output_tokens.to_i
       prompt = ::DiscourseAi::Completions::Prompt.new(instructions, messages: messages)
-      # Discourse AI streams when given a block and returns the assembled reply.
+      streamed = +""
+      received_parts = false
       if streaming
         on_partial = proc do |partial|
-          if on_content && partial.is_a?(String) && !partial.empty?
-            on_content.call
-            on_content = nil
-          end
+          fragment = visible_text(partial)
+          next if fragment.empty?
+          received_parts ||= !partial.is_a?(String)
+          append_content(streamed, fragment, &on_content)
         end
       end
       result = ::DiscourseAi::Completions::Llm.proxy(@community).generate(
@@ -131,7 +140,9 @@ module ::DiscourseVsSchematics
         feature_name: "vsschematics_ai",
         &on_partial
       )
-      result.is_a?(Array) ? result.grep(String).join : result
+      # Some Discourse AI adapters only include string deltas in the assembled reply.
+      assembled = visible_text(result)
+      received_parts || assembled.empty? ? streamed : assembled
     end
 
     def custom_completion(messages, tokens, streaming, timeout, &on_content)
@@ -164,7 +175,10 @@ module ::DiscourseVsSchematics
             end
             raise Failed unless response.is_a?(Net::HTTPSuccess)
             return read_stream(response, &on_content) if response.content_type == "text/event-stream"
-            return JSON.parse(read_body(response)).dig("choices", 0, "message", "content")
+            choice = JSON.parse(read_body(response)).fetch("choices").fetch(0)
+            content = visible_text(choice.dig("message", "content"))
+            finished?(choice["finish_reason"], content)
+            return content
           end
         end
       end
@@ -198,7 +212,7 @@ module ::DiscourseVsSchematics
       raise Failed
     end
 
-    def append_event(event, content)
+    def append_event(event, content, &on_content)
       raise Failed if event.bytesize > MAX_BODY_BYTES
       data = event.each_line.filter_map do |line|
         line.delete_prefix("data:").strip if line.start_with?("data:")
@@ -209,13 +223,36 @@ module ::DiscourseVsSchematics
       raise Failed if packet["error"]
       choice = packet.dig("choices", 0)
       return false unless choice
-      fragment = choice.dig("delta", "content")
-      if fragment.is_a?(String) && !fragment.empty?
-        yield if content.empty? && block_given?
-        raise Failed if content.bytesize + fragment.bytesize > MAX_BODY_BYTES
-        content << fragment
+      append_content(content, visible_text(choice.dig("delta", "content")), &on_content)
+      finished?(choice["finish_reason"], content)
+    end
+
+    def visible_text(value)
+      case value
+      when String
+        value
+      when Array
+        value.map { |part| visible_text(part) }.join
+      when Hash
+        type = value["type"] || value[:type]
+        text = value["text"] || value[:text]
+        %w[text output_text].include?(type) && text.is_a?(String) ? text : ""
+      else
+        ""
       end
-      !!choice["finish_reason"]
+    end
+
+    def append_content(content, fragment)
+      return if fragment.empty?
+      raise Failed if content.bytesize + fragment.bytesize > MAX_BODY_BYTES
+      yield if content.empty? && block_given?
+      content << fragment
+    end
+
+    def finished?(reason, content)
+      raise OutputLimit.new(content) if %w[length max_tokens].include?(reason)
+      raise Failed if %w[content_filter error].include?(reason)
+      !reason.nil? && reason != ""
     end
   end
 end

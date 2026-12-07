@@ -7,7 +7,7 @@ en:
     vsschematics_ai_streaming: "Request streamed model responses for long builds. Turn off for endpoints that only accept ordinary JSON requests."
     vsschematics_ai_max_output_tokens: "Maximum output tokens per model call. Increase for complex designs. Community calls also respect the model's output limit."
     vsschematics_ai_lookup_rounds: "Additional registry lookup rounds per generation. Set to 0 to use the initial palette only."
-    vsschematics_ai_repair_attempts: "Number of times the model may correct a blueprint after validation fails. Set to 0 to disable repairs."
+    vsschematics_ai_repair_attempts: "Number of times the model may correct a blueprint or continue an interrupted design per generation. Set to 0 to disable retries."
     vsschematics_ai_default_detail: "Detail level initially selected for new designs. Members can change it in AI Builder."
   vsschematics:
     enable_gallery: "Enable the Vintage Story Blueprint Gallery"
@@ -38,9 +38,11 @@ en:
       invalid_code_batch: "Enter one code of 1 to 128 characters per line and a positive whole number of credits per code."
       conflict: "This submission differs from the original request. Please submit it again."
     ai_validation:
+      response_error: "%{problem} Your credit was released."
       design_error: "Blueprint validation failed for game version %{version}. %{problem} Your credit was released."
       operation_error: "Operation %{operation} failed validation for game version %{version}. %{problem} Your credit was released."
-      json: "The model did not return a complete, readable JSON document. Try the Simple detail level."
+      json: "The model returned incomplete or malformed blueprint JSON."
+      output_limit: "The model reached its output limit before finishing the blueprint."
       format: "The blueprint or operation contains invalid fields."
       text: "The %{field} field needs 1 to %{limit} characters of valid text."
       operations: "The blueprint needs 1 to %{limit} placement operations."

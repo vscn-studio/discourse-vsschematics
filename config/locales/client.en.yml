@@ -54,6 +54,7 @@ en:
         receiving: "The model has started sending the blueprint."
         using_materials: "The model is designing with the materials it requested."
         repairing: "The model is correcting the blueprint using the validation results."
+        continuing: "The model is continuing from the last complete placement."
         elapsed: "%{seconds} seconds since submission."
         recovering: "The previous worker disconnected. The request is waiting for another worker."
         last_error: "The previous request did not finish. %{error}"

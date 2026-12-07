@@ -448,6 +448,70 @@ RSpec.describe "Vintage Story AI Builder" do
     expect(turns.sole.error_code).to eq("provider_timeout")
   end
 
+  it "finishes a truncated simple 1.22.7 design in the same request and serves the validated draft" do
+    sign_in(user)
+    allow(DiscourseVsSchematics::AiProvider).to receive(:new).and_call_original
+    SiteSetting.vsschematics_ai_repair_attempts = 1
+    endpoint = "https://models.example.com/v1/chat/completions"
+    museum_request = <<~TEXT.strip
+      请生成一份可下载的 .vsbp 蓝图，名称为「万物典藏馆」。我想在生存模式里亲手收集并展出当前版本的全部原版物品。请先建好主馆和第一批空展位，以后每收集满一厅，我都能接着往外扩建。
+
+      建筑采用自然历史博物馆风格。主馆占地约 31×25 格，南面中央开门，用当地石材做基座、深色木梁做骨架，中央大厅设挑高屋顶和高窗。从入口能一眼看到中央展台，绕展台一圈后能顺路参观两侧展厅。
+
+      两侧各设三个展区，分别用于岩石与矿物、木材与植物、作物与食物、陶器与建材、工具与装备、遗物与杂项。矿石厅用阶梯式石台，让前排不会挡住后排；木材厅留一面样品墙，方便并排比较原木和木板；小件展品使用木架，工具区预留挂架位置。每个展位都留出放铭牌的位置，展品由我亲手摆放。
+
+      请把普通展厅做成可重复拼接的单元。东西两端各留一道 3 格宽、4 格高的扩建门，门槛与展厅地面齐平，方便以后复制展厅直接接上。主通道至少 3 格宽，每排展位都能走近。入口旁设整理台和空木箱，方便我带着新藏品回来分类。
+
+      只使用当前游戏版本注册表里能查到的原版方块和朝向。优先保证展位可用、通道畅通、扩建接口对齐。请直接生成建筑蓝图
+    TEXT
+    floor = ["game:stonebricks-granite", 0, 0, 0, 30, 0, 24]
+    partial = { name: "万物典藏馆", reply: "六个展区", operations: [floor] }.to_json.delete_suffix("]}")
+    first = stub_request(:post, endpoint).with { |r| JSON.parse(r.body)["messages"].size == 2 }
+      .to_return(body: { choices: [{ finish_reason: "length", message: { content: [
+        { type: "reasoning", text: "example [1]" }, { type: "text", text: partial }, { type: "text", text: ',["game:che' }
+      ] } }] }.to_json)
+    last = stub_request(:post, endpoint).with { |r|
+      feedback = JSON.parse(JSON.parse(r.body).fetch("messages").last.fetch("content"))
+      feedback["completed_operations"] == 1 && feedback.fetch("correct_design").include?("remaining_operations")
+    }.to_return(body: { choices: [{ finish_reason: "stop", message: { content: [
+      { type: "text", text: '{"remaining_operations":[' }, { type: "text", text: '["game:chest-east",12,1,22]]}' }
+    ] } }] }.to_json)
+    params = options.merge(prompt: museum_request, detail_level: "simple",
+                           mode: "custom", custom: { endpoint: endpoint, model: "builder" })
+    generate_and_finish(params)
+    expect(response.parsed_body).to include("status" => "completed", "remaining" => 2)
+    turn = turns.sole
+    expect(turn.plan.fetch("operations").last).to eq("block" => "game:chest-east", "from" => [12, 1, 22])
+    generate(params)
+    expect(response.parsed_body).to include("status" => "completed", "remaining" => 2)
+    expect(first).to have_been_requested.once
+    expect(last).to have_been_requested.once
+    get "/schematics/ai/workspace.json"
+    expect(response.parsed_body.fetch("draft")).to include("name" => "万物典藏馆", "detail_level" => "simple")
+    get "/schematics/ai/#{turn.id}/preview.json"
+    expect(response.parsed_body.fetch("dimensions")).to eq("x" => 31, "y" => 2, "z" => 25)
+    get "/schematics/ai/#{turn.id}/download"
+    Zip::File.open_buffer(response.body) do |zip|
+      expect(JSON.parse(zip.read("manifest.json"))).to include("gameVersion" => "1.22.7", "blockCount" => 776)
+    end
+  end
+
+  it "releases the reserved credit when an output-limited response exhausts the configured repairs" do
+    sign_in(user)
+    SiteSetting.allow_user_locale = true
+    user.update!(locale: "zh_CN")
+    cutoff = DiscourseVsSchematics::AiProvider::OutputLimit.new(plan.to_json.delete_suffix("]}"))
+    [0, 1].each do |retries|
+      SiteSetting.vsschematics_ai_repair_attempts = retries
+      expect(provider).to receive(:complete).exactly(retries + 1).times.and_raise(cutoff)
+      generate_and_finish(options.merge(request_id: SecureRandom.uuid, detail_level: "simple"))
+      expect(response.parsed_body).to include("status" => "failed", "remaining" => 3)
+      expect(response.parsed_body.fetch("error")).to eq("模型达到单次输出上限，蓝图仍不完整。本次未扣积分。")
+      expect(turns.last.validation_error).to eq("reason" => "output_limit")
+    end
+    expect(turns.completed).to be_empty
+  end
+
   it "respects the streaming switch and token budget for a custom reasoning model" do
     sign_in(user)
     allow(DiscourseVsSchematics::AiProvider).to receive(:new).and_call_original
@@ -524,5 +588,27 @@ RSpec.describe "Vintage Story AI Builder" do
       expect(response.parsed_body).to include("status" => "completed", "remaining" => 2)
       expect(calls.sole).to include(user: user, feature_name: "vsschematics_ai")
     end
+  end
+
+  it "reads mixed text and typed deltas when Discourse AI only assembles the string deltas" do
+    skip "Discourse AI is optional" unless defined?(::DiscourseAi::Completions::Llm)
+    sign_in(user)
+    model = Fabricate(:llm_model)
+    allow(DiscourseVsSchematics::AiProvider).to receive(:community_model).and_return(model)
+    allow(DiscourseVsSchematics::AiProvider).to receive(:new).and_call_original
+    gateway = instance_double(DiscourseAi::Completions::Llm)
+    allow(DiscourseAi::Completions::Llm).to receive(:proxy).with(model).and_return(gateway)
+    SiteSetting.vsschematics_ai_repair_attempts = 0
+    SiteSetting.vsschematics_ai_streaming = true
+    expect(gateway).to receive(:generate).once do |*args, &on_partial|
+      on_partial.call({ type: "reasoning", text: "Example: [1]" })
+      on_partial.call("{")
+      on_partial.call([{ type: "text", text: plan.to_json[1...-1] }])
+      on_partial.call("}")
+      "{}"
+    end
+    generate_and_finish
+    expect(response.parsed_body).to include("status" => "completed", "remaining" => 2)
+    expect(turns.sole.plan).to eq(plan.as_json)
   end
 end

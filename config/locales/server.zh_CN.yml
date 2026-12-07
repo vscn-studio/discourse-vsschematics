@@ -7,7 +7,7 @@ zh_CN:
     vsschematics_ai_streaming: "向模型请求流式响应，适合逐步输出的大型蓝图。仅支持普通 JSON 的接口可关闭此项。"
     vsschematics_ai_max_output_tokens: "单次模型响应的 token 上限。复杂蓝图可适当调高，社区模型仍受自身输出上限约束。"
     vsschematics_ai_lookup_rounds: "每次生成允许模型追加查询游戏注册表的轮数。填 0 时仅使用初始材料表。"
-    vsschematics_ai_repair_attempts: "模型返回无效蓝图时，允许它根据校验结果自动修正的次数。填 0 关闭纠错。"
+    vsschematics_ai_repair_attempts: "每次生成允许模型修正蓝图或续写中断内容的次数。填 0 关闭自动重试。"
     vsschematics_ai_default_detail: "新建蓝图时预选的细节级别。玩家可在 AI建筑页面更改。"
   vsschematics:
     enable_gallery: "启用复古物语建筑蓝图库"
@@ -38,9 +38,11 @@ zh_CN:
       invalid_code_batch: "请每行输入一个 1 至 128 字符的兑换码，并填写有效的正整数面值。"
       conflict: "这次提交与已有请求的内容不同。请重新提交。"
     ai_validation:
+      response_error: "%{problem}本次未扣积分。"
       design_error: "蓝图未通过游戏版本 %{version} 的校验。%{problem}本次未扣积分。"
       operation_error: "蓝图的第 %{operation} 个操作无效（游戏版本 %{version}）。%{problem}本次未扣积分。"
-      json: "模型没有返回可读取的完整 JSON，可以用简洁模式重试。"
+      json: "模型返回的蓝图 JSON 不完整或格式有误。"
+      output_limit: "模型达到单次输出上限，蓝图仍不完整。"
       format: "蓝图或操作的字段与生成格式不符。"
       text: "字段 %{field} 需要 1 至 %{limit} 个字符的有效文本。"
       operations: "蓝图需要 1 至 %{limit} 个放置操作。"
