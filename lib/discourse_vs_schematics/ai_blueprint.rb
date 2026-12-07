@@ -6,6 +6,16 @@ require "zip"
 module ::DiscourseVsSchematics
   class AiBlueprint
     class Invalid < StandardError
+      attr_reader :details
+
+      def initialize(message, reason: "format", **context)
+        super(message)
+        @details = { reason: reason, **context }
+      end
+
+      def at_operation(index)
+        self.class.new("operations[#{index}]: #{message}", **details, operation: index + 1)
+      end
     end
 
     MAX_OPERATIONS = 256
@@ -35,12 +45,12 @@ module ::DiscourseVsSchematics
         .zip([100, 1600])
         .each do |key, limit|
           value = plan[key]
-          check(value.is_a?(String) && value.strip.size.between?(1, limit) && !value.include?("\0"),
-                "#{key} must be text of 1 to #{limit} characters.")
+          check(value.is_a?(String) && value.valid_encoding? && value.strip.size.between?(1, limit) && !value.include?("\0"),
+                "#{key} must be text of 1 to #{limit} characters.", reason: "text", field: key, limit: limit)
         end
       operations = plan["operations"]
       check(operations.is_a?(Array) && operations.size.between?(1, MAX_OPERATIONS),
-            "Use 1 to #{MAX_OPERATIONS} operations. Combine adjacent fills.")
+            "Use 1 to #{MAX_OPERATIONS} operations. Combine adjacent fills.", reason: "operations", limit: MAX_OPERATIONS)
       @solid = {}
       @fluid = {}
       @entities = {}
@@ -51,7 +61,7 @@ module ::DiscourseVsSchematics
       operations.each_with_index do |op, index|
         apply(op)
       rescue Invalid => e
-        raise Invalid, "operations[#{index}]: #{e.message}"
+        raise e.at_operation(index)
       end
       assemble
     end
@@ -118,8 +128,8 @@ module ::DiscourseVsSchematics
 
     private
 
-    def check(condition, reason = "Check the operation fields against the blueprint format.")
-      raise Invalid, reason unless condition
+    def check(condition, message, reason: "format", **context)
+      raise Invalid.new(message, reason: reason, **context) unless condition
     end
 
     def point?(value, edge)
@@ -131,7 +141,8 @@ module ::DiscourseVsSchematics
       a = op["from"]
       b = op.fetch("to", a)
       check(point?(a, edge) && point?(b, edge) && a.zip(b).all? { |low, high| low <= high },
-            "Use integer [x,y,z] corners from 0 to #{edge - 1}, from <= to on each axis.")
+            "Use integer [x,y,z] corners from 0 to #{edge - 1}, from <= to on each axis.",
+            reason: "coordinates", limit: edge - 1)
       [a, b]
     end
 
@@ -140,28 +151,39 @@ module ::DiscourseVsSchematics
     end
 
     def collectible(kind, code)
-      @catalog.find(kind, code) || raise(Invalid, "Unknown #{kind} code #{code.to_s[0, 100].inspect}. Use an exact catalog code.")
+      row = @catalog.find(kind, code)
+      return row if row
+      unless GameCatalog.code?(code)
+        raise Invalid.new("Supply a namespaced catalog code for #{kind}.", reason: "material")
+      end
+      raise Invalid.new("Unknown #{kind} code #{code}. Use an exact catalog code.",
+                        reason: "unknown_#{kind}", code: code)
     end
 
     def apply(op)
-      check(op.is_a?(Hash) && (op.keys - %w[block from to contents voxels face]).empty?)
+      check(op.is_a?(Hash) && (op.keys - %w[block from to contents voxels face]).empty?,
+            "Each operation takes block, from, and optional to, contents, voxels or face.")
       low, high = bounds(op, MAX_EDGE)
       @work += low.zip(high).map { |a, b| b - a + 1 }.reduce(:*)
-      check(@work <= MAX_WORK, "Reduce overlapping fills to at most #{MAX_WORK} visited cells.")
+      check(@work <= MAX_WORK, "Reduce overlapping fills to at most #{MAX_WORK} visited cells.",
+            reason: "work", limit: MAX_WORK)
       row = collectible("block", op["block"]) unless op["block"] == "game:air"
       face = FACES.index(op["face"])
       if row&.fetch("behaviors", [])&.include?("Decor")
-        check(face, "A Decor block needs a face on a supporting solid block.")
+        check(face, "A Decor block needs a face on a supporting solid block.", reason: "decor_face")
       else
-        check(!op.key?("face"), "Only Decor blocks take a face.")
+        check(!op.key?("face"), "Only Decor blocks take a face.", reason: "decor_face")
       end
       special = op.key?("contents") || op.key?("voxels")
-      check(!special || (row && low == high))
-      check(!op.key?("voxels") || row["code"] == "game:chiseledblock")
-      check(row&.dig("code") != "game:chiseledblock" || op.key?("voxels"))
+      check(!special || (row && low == high), "Use contents or voxels on one block.", reason: "single_block")
+      check(!op.key?("voxels") || row["code"] == "game:chiseledblock",
+            "Only game:chiseledblock takes voxels.", reason: "voxels")
+      check(row&.dig("code") != "game:chiseledblock" || op.key?("voxels"),
+            "game:chiseledblock requires voxels.", reason: "voxels")
       entity =
         if op.key?("contents")
-          check(!op.key?("voxels") && /\Agame:chest-(north|south|west|east)\z/.match?(row["code"]))
+          check(!op.key?("voxels") && /\Agame:chest-(north|south|west|east)\z/.match?(row["code"]),
+                "Only a single directional chest takes contents.", reason: "contents")
           chest(row, op["contents"])
         elsif op.key?("voxels")
           carve(row, op["voxels"])
@@ -189,15 +211,18 @@ module ::DiscourseVsSchematics
     end
 
     def chest(row, contents)
-      check(contents.is_a?(Array) && contents.size.between?(1, 16))
+      check(contents.is_a?(Array) && contents.size.between?(1, 16), "Use 1 to 16 chest slots.", reason: "contents")
       inventory =
         contents.map do |slot|
-          check(slot.is_a?(Hash))
+          check(slot.is_a?(Hash), "Each chest slot needs a block or item code.", reason: "contents")
           kind = slot.key?("item") ? "item" : "block"
-          check((slot.keys - [kind, "count"]).empty?)
+          check((slot.keys - [kind, "count"]).empty?, "Use one block or item and an optional count per slot.",
+                reason: "contents")
           object = collectible(kind, slot[kind])
           count = slot.fetch("count", 1)
-          check(count.is_a?(Integer) && count.between?(1, object.fetch("stack")))
+          limit = object.fetch("stack")
+          check(count.is_a?(Integer) && count.between?(1, limit), "Use a stack count from 1 to #{limit}.",
+                reason: "stack", limit: limit)
           [object, count]
         end
       stacks = inventory.map { |object, count| [object["kind"], object["id"], count] }
@@ -205,13 +230,15 @@ module ::DiscourseVsSchematics
     end
 
     def carve(row, voxels)
-      check(voxels.is_a?(Array) && voxels.size.between?(1, 64))
+      check(voxels.is_a?(Array) && voxels.size.between?(1, 64), "Use 1 to 64 voxel cuboids.", reason: "voxels")
       materials = []
       cuboids =
         voxels.map do |voxel|
-          check(voxel.is_a?(Hash) && (voxel.keys - %w[block from to]).empty?)
+          check(voxel.is_a?(Hash) && (voxel.keys - %w[block from to]).empty?,
+                "Each voxel cuboid takes block, from and optional to.", reason: "voxels")
           material = collectible("block", voxel["block"])
-          check(!material["fluid"] && material["code"] != row["code"])
+          check(!material["fluid"] && material["code"] != row["code"],
+                "Use a solid, non-chiseled voxel material.", reason: "voxels")
           index = materials.index(material)
           unless index
             index = materials.size
@@ -233,7 +260,8 @@ module ::DiscourseVsSchematics
     end
 
     def assemble
-      check((@solid.size + @fluid.size).between?(1, MAX_BLOCKS), "Place 1 to #{MAX_BLOCKS} blocks.")
+      check((@solid.size + @fluid.size).between?(1, MAX_BLOCKS), "Place 1 to #{MAX_BLOCKS} blocks.",
+            reason: "blocks", limit: MAX_BLOCKS)
       indices = []
       ids = []
       max_x = max_y = max_z = 0
@@ -252,14 +280,16 @@ module ::DiscourseVsSchematics
       decor_indices = []
       decor_ids = []
       @decors.each do |index, faces|
-        check(@solid.key?(index), "A decoration at #{position(index).values} needs a solid support.")
+        point = position(index).values.join(", ")
+        check(@solid.key?(index), "A decoration at [#{point}] needs a solid support.", reason: "support", point: point)
         faces.each do |face, row|
           @palette[row["id"]] = row
           decor_indices << index
           decor_ids << ((face << 24) | row["id"])
         end
       end
-      check(indices.size + decor_ids.size <= MAX_BLOCKS)
+      check(indices.size + decor_ids.size <= MAX_BLOCKS, "Include decorations in the #{MAX_BLOCKS} block limit.",
+            reason: "blocks", limit: MAX_BLOCKS)
       @entities.each do |index, entity|
         entity[:palette].each do |row|
           if row["kind"] == "item"
@@ -270,7 +300,7 @@ module ::DiscourseVsSchematics
         end
         @carvings << entity[:carving].merge(position: position(index)) if entity[:carving]
       end
-      check(@palette.size <= 128)
+      check(@palette.size <= 128, "Use at most 128 distinct block codes.", reason: "palette", limit: 128)
       @schematic = {
         "GameVersion" => @catalog.version,
         "SizeX" => dimensions[:x],

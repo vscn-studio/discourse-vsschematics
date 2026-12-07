@@ -146,6 +146,71 @@ RSpec.describe DiscourseVsSchematics::AiBlueprint do
     ).to eq(plan)
   end
 
+  it "normalizes wrapped model output, both corners and nested materials in a single call" do
+    provider = double
+    plan["operations"][2]["contents"] << { "block" => "game:glass-plain" }
+    raw = JSON.parse(plan.to_json)
+    floor, air, chest, carving = raw.fetch("operations")
+    floor.merge!("block" => "  PLANKS-OAK-NS ", "from" => [2, 0, 0], "to" => [0, 1, 0])
+    air["block"] = "AIR"
+    chest["contents"].first["item"] = " Game:Stick "
+    chest["contents"].last["block"] = "Glass-Plain"
+    carving["voxels"].first.merge!("block" => "Rock-Granite", "from" => [15, 0, 15], "to" => [0, 7, 0])
+    expect(provider).to receive(:complete).once.and_return("这是蓝图。\n```json\n#{raw.to_json}\n```\n完成。")
+
+    building = DiscourseVsSchematics::AiDesigner.generate(catalog, provider, "小屋", nil, repair_attempts: 0)
+    expect(building.plan).to eq(plan)
+    expect(building.preview).to eq(described_class.new(plan, catalog).preview)
+  end
+
+  it "rejects incomplete or multiple documents, out-of-range corners and items from another version" do
+    provider = double
+    out_of_bounds = { "block" => "ROCK-GRANITE", "from" => [64, 0, 0], "to" => [0, 0, 0] }
+    unavailable_item = {
+      "block" => "chest-east", "from" => [0, 0, 0], "contents" => [{ "item" => "KNOTTEDROPE-LEATHER" }]
+    }
+    [
+      ["```json\n#{plan.to_json.chop}\n```", { reason: "json" }],
+      ["#{plan.to_json}\n#{plan.to_json}", { reason: "json" }],
+      [[plan].to_json, { reason: "format" }],
+      [plan.merge("operations" => [out_of_bounds]).to_json, { reason: "coordinates", operation: 1, limit: 63 }],
+      [plan.merge("operations" => [unavailable_item]).to_json,
+       { reason: "unknown_item", code: "game:knottedrope-leather", operation: 1 }]
+    ].each do |raw, details|
+      expect(provider).to receive(:complete).once.and_return(raw)
+      expect {
+        DiscourseVsSchematics::AiDesigner.generate(catalog, provider, "小屋", nil, repair_attempts: 0)
+      }.to raise_error(described_class::Invalid) { |e| expect(e.details).to eq(details) }
+    end
+  end
+
+  it "suggests same-version, same-kind alternatives for distinct unknown materials in a single correction" do
+    provider = double
+    raw = JSON.parse(plan.to_json)
+    raw["operations"].first["block"] = "PLANKS-OAK"
+    raw["operations"][2]["contents"] = [{ "item" => "game:stick-wood" }, { "block" => "planks-oak" }]
+    expect(provider).to receive(:complete).ordered.and_return(raw.to_json)
+    expect(provider).to receive(:complete).ordered do |_, messages|
+      feedback = JSON.parse(messages.last.fetch(:content))
+      expect(feedback.fetch("correct_design")).to include("operations[0]", "game:planks-oak")
+      suggestions = feedback.fetch("material_suggestions")
+      expect(suggestions.map { |s| s.values_at("kind", "unknown") }).to contain_exactly(
+        %w[block game:planks-oak], %w[item game:stick-wood]
+      )
+      suggestions.each do |s|
+        codes = s.fetch("candidates")
+        expect(codes.size).to be_between(1, 4)
+        expect(codes).to all(satisfy { |code| catalog.find(s.fetch("kind"), code) })
+      end
+      expect(suggestions.first.fetch("candidates")).to include("game:planks-oak-ns")
+      plan.to_json
+    end
+    building = DiscourseVsSchematics::AiDesigner.generate(
+      catalog, provider, "小屋", nil, lookup_rounds: 0, repair_attempts: 1
+    )
+    expect(building.plan).to eq(plan)
+  end
+
   it "finds materials inside Chinese sentences and ignores dimensions in the initial palette" do
     matches = catalog.search("做一间 7 × 9 的花岗岩圆石小屋，箱子里放三根木棍")
     expect(matches.map { |r| r["code"] }).to include("game:cobblestone-granite", "game:stick")

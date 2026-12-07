@@ -60,6 +60,11 @@ module ::DiscourseVsSchematics
     CACHE = {}
     LOCK = Mutex.new
 
+    def self.code?(value)
+      value.is_a?(String) && value.bytesize <= 128 && value.ascii_only? &&
+        /\A[a-z0-9_-]+:[a-z0-9][a-z0-9_.\/-]*\z/.match?(value)
+    end
+
     def self.for(version)
       raise ArgumentError unless VERSIONS.include?(version)
       LOCK.synchronize do

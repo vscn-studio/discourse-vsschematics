@@ -126,13 +126,25 @@ module ::DiscourseVsSchematics
         return result.merge(
           status: "failed",
           error_code: reason,
-          error: I18n.t("vsschematics.ai_errors.#{reason}", request_id: turn.request_id)
+          error: failure_message(turn, reason)
         )
       end
       result.merge(
         status: "pending", phase: pending_phase(turn),
         elapsed_seconds: [(Time.current - turn.created_at).to_i, 0].max
       )
+    end
+
+    def failure_message(turn, reason)
+      unless reason == "invalid_plan" && turn.validation_error.present?
+        return I18n.t("vsschematics.ai_errors.#{reason}", request_id: turn.request_id)
+      end
+      details = turn.validation_error.symbolize_keys
+      problem = I18n.t("vsschematics.ai_validation.#{details.fetch(:reason)}", **details,
+                       default: :"vsschematics.ai_validation.format")
+      key = details[:operation] ? "operation_error" : "design_error"
+      I18n.t("vsschematics.ai_validation.#{key}", version: turn.game_version,
+             operation: details[:operation], problem: problem)
     end
 
     def pending_phase(turn)

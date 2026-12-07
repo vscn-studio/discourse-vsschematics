@@ -86,6 +86,8 @@ The plugin setting `vsschematics_ai_initial_credits` controls the one-time grant
 | `vsschematics_ai_repair_attempts` | 1 | Number of corrections the model may make after validation fails, from 0 to 2. |
 | `vsschematics_ai_default_detail` | `balanced` | Initial detail for new designs. Choices are `simple`, `balanced` and `detailed`. |
 
+AI Builder normalizes material code casing, missing `game:` prefixes and reversed cuboid corners. When the model corrects a blueprint, it receives candidate materials from the selected game version. If validation still fails, AI Builder keeps the description and displays the reason.
+
 Lookups and repairs may add model calls and provider costs. Each successfully saved blueprint consumes one credit.
 
 If an upload returns HTTP 413, check the reverse proxy's request body limit. It must accommodate the entire export plus multipart form overhead. The forum stores blueprints, meshes, atlases, metadata, and favorites in PostgreSQL. Restoring the database backup restores the gallery.

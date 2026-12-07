@@ -86,6 +86,8 @@ RAILS_ENV=development LOAD_PLUGINS=1 bundle exec rake db:migrate
 | `vsschematics_ai_repair_attempts` | 1 | 蓝图未通过校验时，允许模型按错误位置修正的次数，可设 0 至 2。 |
 | `vsschematics_ai_default_detail` | `balanced` | 新蓝图的默认细节，可选 `simple`（简洁）、`balanced`（标准）或 `detailed`（精细）。 |
 
+插件会自动整理材料编号的大小写、缺失的 `game:` 前缀和写反的长方体端点。模型纠错时会收到所选游戏版本中的候选材料。如果最终校验失败，AI建筑页面会保留描述并显示具体原因。
+
 查表和纠错可能增加模型调用次数和服务商费用。同一份成功保存的蓝图只消耗 1 积分。
 
 如果上传返回 HTTP 413，请检查反向代理的请求体大小限制。它需要容纳整份导出以及 multipart 表单开销。蓝图、网格、图集、元数据和收藏均保存在论坛的 PostgreSQL 数据库中，随数据库备份一起恢复。

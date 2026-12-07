@@ -46,8 +46,8 @@ module Jobs
       { error_code: "custom_config" }
     rescue ::DiscourseVsSchematics::AiProvider::Failed
       { error_code: "provider_failed" }
-    rescue ::DiscourseVsSchematics::AiBlueprint::Invalid
-      { error_code: "invalid_plan" }
+    rescue ::DiscourseVsSchematics::AiBlueprint::Invalid => e
+      { error_code: "invalid_plan", validation_error: e.details }
     rescue StandardError => e
       Rails.logger.warn("[vsschematics] Blueprint generation #{turn.id} failed (#{e.class.name})")
       { error_code: "generation_failed" }

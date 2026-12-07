@@ -176,6 +176,49 @@ RSpec.describe "Vintage Story AI Builder" do
     expect(turns.sole.error_code).to eq("queue_failed")
   end
 
+  it "releases the credit and localizes the failed operation when polling and reopening a workspace" do
+    sign_in(user)
+    SiteSetting.allow_user_locale = true
+    user.update!(locale: "zh_CN")
+    SiteSetting.vsschematics_ai_repair_attempts = 1
+    unknown = { block: "game:planks-oak", from: [0, 1, 0] }
+    allow(provider).to receive(:complete).and_return(plan.merge(operations: plan[:operations] + [unknown]).to_json)
+
+    generate_and_finish
+    expect(provider).to have_received(:complete).twice
+    expect(turns.sole.validation_error).to eq(
+      "reason" => "unknown_block", "operation" => 2, "code" => "game:planks-oak"
+    )
+    expect(response.parsed_body).to include("status" => "failed", "error_code" => "invalid_plan", "remaining" => 3)
+    message = response.parsed_body.fetch("error")
+    expect(message).to include("1.22.7", "第 2 个操作", "game:planks-oak", "未扣积分")
+    get "/schematics/ai/workspace.json"
+    expect(response.parsed_body.fetch("generation")).to include("error" => message, "prompt" => options[:prompt])
+
+    user.update!(locale: "en")
+    get "/schematics/ai/workspace.json"
+    expect(response.parsed_body.dig("generation", "error")).to include("Operation 2", "1.22.7", "game:planks-oak")
+    expect(response.parsed_body).to include("remaining" => 3, "draft" => nil)
+  end
+
+  it "records only the reason for malformed material names and supports failures from older workers" do
+    sign_in(user)
+    SiteSetting.vsschematics_ai_repair_attempts = 0
+    invalid = { block: "not a material <raw model text>", from: [0, 0, 0] }
+    allow(provider).to receive(:complete).and_return(plan.merge(operations: [invalid]).to_json)
+    generate_and_finish
+    turn = turns.sole
+    expect(turn.validation_error).to eq("reason" => "material", "operation" => 1)
+    expect(response.body).not_to include("raw model text")
+
+    turn.update!(validation_error: nil)
+    check_generation
+    expect(response.parsed_body).to include(
+      "status" => "failed", "error_code" => "invalid_plan",
+      "error" => I18n.t("vsschematics.ai_errors.invalid_plan"), "remaining" => 3
+    )
+  end
+
   it "loads a saved draft independently of geometry and serves its private preview from cache" do
     sign_in(user)
     generate(options.merge(detail_level: "detailed"))
@@ -218,13 +261,15 @@ RSpec.describe "Vintage Story AI Builder" do
     end
     expect(provider).to receive(:complete).ordered do
       check_generation
-      expect(response.parsed_body.fetch("phase")).to eq("repairing")
+      expect(response.parsed_body).to include("phase" => "repairing", "remaining" => 2)
       plan.to_json
     end
     perform_job
     check_generation
     expect(response.parsed_body).to include("status" => "completed", "remaining" => 2)
-    expect(turns.count).to eq(1)
+    expect(turns.sole.plan).to eq(plan.as_json)
+    generate
+    expect(response.parsed_body).to include("status" => "completed", "remaining" => 2)
   end
 
   it "recovers a lost delivery and respects a live worker's database session" do
