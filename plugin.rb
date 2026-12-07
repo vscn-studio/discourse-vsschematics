@@ -8,6 +8,7 @@
 # required_version: 2026.5.0
 
 enabled_site_setting :vsschematics_enabled
+add_admin_route "vsschematics.title", "discourse-vsschematics", use_new_show_route: true
 register_asset "stylesheets/vsschematics.scss"
 %w[
   cubes
@@ -37,5 +38,11 @@ end
 require_relative "lib/discourse_vs_schematics/engine"
 
 after_initialize do
+  Rails.application.config.filter_parameters << :redemption_code
   reloadable_patch { SiteSetting.singleton_class.prepend(DiscourseVsSchematics::SiteSettingLabels) }
+
+  # Discourse can fork Sidekiq from an already booted web process. Its startup hook
+  # runs after CLI queue selection and before Sidekiq constructs the capsule managers.
+  config = Sidekiq.default_configuration
+  config.on(:startup) { DiscourseVsSchematics::GenerationQueue.start(config) }
 end

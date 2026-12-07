@@ -19,12 +19,6 @@ module ::DiscourseVsSchematics
     scope :restartable,
           ->(now = Time.now.utc) { live(now).where(created_at: (now - PENDING_LIFETIME)..) }
 
-    def self.remaining(user, now = Time.now.utc)
-      active = where(user: user, created_at: now.beginning_of_day...now.tomorrow.beginning_of_day)
-      used = active.merge(completed.or(live(now))).count
-      [SiteSetting.vsschematics_ai_daily_limit - used, 0].max
-    end
-
     def self.reserve(user, request_id, version, prompt, parent, detail_level: nil)
       transaction do
         ::User.lock.find(user.id)
@@ -40,10 +34,12 @@ module ::DiscourseVsSchematics
           end
           existing
         else
-          raise QuotaExceeded if remaining(user, now).zero?
+          account = AiCreditAccount.for_user(user)
+          raise QuotaExceeded if account.remaining(now).zero?
           turn =
             turns.create!(
               request_id: request_id,
+              credit_account_id: account.id,
               game_version: version,
               prompt: prompt,
               parent: parent,

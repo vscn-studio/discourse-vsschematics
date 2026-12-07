@@ -5,12 +5,13 @@ module ::DiscourseVsSchematics
     requires_plugin PLUGIN_NAME
     skip_before_action :check_xhr, only: %i[page download]
     before_action(except: :page) { response.headers["Cache-Control"] = "private, no-store" }
-    before_action :ensure_logged_in, only: %i[quota generate generation preview download]
+    before_action :ensure_logged_in, only: %i[quota redeem generate generation preview download]
 
     rescue_from(AiProvider::Unavailable) { fail_request(:no_model, :service_unavailable) }
     rescue_from(AiProvider::InvalidConfig) { fail_request(:custom_config, :unprocessable_entity) }
     rescue_from(AiTurn::QuotaExceeded) { fail_request(:quota, :too_many_requests) }
     rescue_from(AiTurn::Conflict) { fail_request(:conflict, :conflict) }
+    rescue_from(AiCreditCode::Unavailable) { fail_request(:code_unavailable, :unprocessable_entity) }
 
     def page
       render "default/empty"
@@ -18,6 +19,14 @@ module ::DiscourseVsSchematics
 
     def quota
       render json: allowance
+    end
+
+    def redeem
+      limiter = RateLimiter.new(current_user, "vss-ai-redeem", 12, 1.minute)
+      limiter.performed!
+      voucher = AiCreditCode.redeem!(current_user, params[:redemption_code])
+      limiter.rollback!
+      render json: allowance.merge(points: voucher.points)
     end
 
     def workspace
@@ -132,24 +141,23 @@ module ::DiscourseVsSchematics
         if turn.updated_at >= recent || !turn.with_generation_lock { true }
           return turn.generation_phase || "running"
         end
-      elsif turn.created_at >= recent
+      elsif turn.created_at >= GenerationQueue::STATUS_AFTER.ago
         return "queued"
       end
-      phase = ::Jobs::VsschematicsCheckGeneration.queue_phase
-      turn.started_at && phase == "queue_delayed" ? "recovering" : phase
+      phase = GenerationQueue.phase
+      turn.started_at && %w[queued queue_delayed].include?(phase) ? "recovering" : phase
     end
 
     def render_generation(turn)
-      result = generation_state(turn).merge(remaining: AiTurn.remaining(current_user))
+      result = generation_state(turn).merge(allowance)
       result[:draft] = draft(turn) if turn.plan
       render json: result, status: request.post? && result[:status] == "pending" ? :accepted : :ok
     end
 
     def allowance
-      {
-        limit: SiteSetting.vsschematics_ai_daily_limit,
-        remaining: current_user && AiTurn.remaining(current_user)
-      }
+      return { limit: SiteSetting.vsschematics_ai_initial_credits, remaining: nil } unless current_user
+      account = AiCreditAccount.for_user(current_user)
+      { limit: account.granted, remaining: account.remaining }
     end
 
     def owned_turns
@@ -176,10 +184,7 @@ module ::DiscourseVsSchematics
     end
 
     def fail_request(reason, status)
-      render json: {
-               errors: [I18n.t("vsschematics.ai_errors.#{reason}")],
-               remaining: current_user && AiTurn.remaining(current_user)
-             },
+      render json: allowance.merge(errors: [I18n.t("vsschematics.ai_errors.#{reason}")]),
              status: status
     end
   end

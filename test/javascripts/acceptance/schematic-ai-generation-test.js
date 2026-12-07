@@ -11,6 +11,8 @@ acceptance("AI blueprint background generation", function (needs) {
   let detail;
   let completed;
   let previews;
+  let granted;
+  let redeemed;
 
   needs.user();
   needs.settings({ vsschematics_enabled: true });
@@ -18,13 +20,15 @@ acceptance("AI blueprint background generation", function (needs) {
     submissions = 0;
     previews = 0;
     completed = false;
+    granted = 3;
+    redeemed = false;
     server.get("/schematics/ai/workspace.json", () =>
       helper.response({
         versions: ["1.22.7"],
         community_model: "Community model",
         default_detail: "simple",
-        limit: 3,
-        remaining: submissions ? 2 : 3,
+        limit: granted,
+        remaining: submissions ? granted - 1 : granted,
         generation: submissions
           ? {
               status: "pending",
@@ -37,6 +41,18 @@ acceptance("AI blueprint background generation", function (needs) {
           : null,
       })
     );
+    server.post("/schematics/ai/redeem.json", (request) => {
+      const data = helper.parsePostData(request.requestBody);
+      if (data.redemption_code !== "CABIN" || redeemed) {
+        return helper.response(422, {
+          errors: ["Code unavailable"],
+          remaining: granted,
+        });
+      }
+      redeemed = true;
+      granted += 4;
+      return helper.response({ points: 4, remaining: granted, limit: granted });
+    });
     server.post("/schematics/ai/generate.json", (request) => {
       submissions++;
       const data = helper.parsePostData(request.requestBody);
@@ -111,6 +127,29 @@ acceptance("AI blueprint background generation", function (needs) {
     assert.dom(`${form} button[type=submit]`).isEnabled();
     assert.dom(`${form} textarea`).hasValue(prompt);
     assert.strictEqual(submissions, 1);
+  });
+
+  test("redeeming from zero credits enables generation and keeps the balance after a duplicate", async function (assert) {
+    granted = 0;
+    await visit("/schematics/ai");
+    await fillIn(".vss-ai-chat textarea", prompt);
+    assert.dom(".vss-ai-chat button[type=submit]").isDisabled();
+    const input = ".vss-ai-redeem input";
+    const submit = ".vss-ai-redeem button[type=submit]";
+    await fillIn(input, " CABIN ");
+    await click(submit);
+    assert
+      .dom(".vss-ai-quota")
+      .hasText(i18n("vsschematics.ai.balance", { remaining: 4 }));
+    assert
+      .dom(".vss-ai-redeem [role=status]")
+      .hasText(i18n("vsschematics.ai.redeemed", { points: 4 }));
+    assert.dom(".vss-ai-chat button[type=submit]").isEnabled();
+    await fillIn(input, "CABIN");
+    await click(submit);
+    assert.dom(".vss-ai-redeem [role=alert]").hasText("Code unavailable");
+    assert.strictEqual(granted, 4);
+    assert.strictEqual(submissions, 0);
   });
 
   test("detail reaches the job and a saved draft can retry its preview independently", async function (assert) {

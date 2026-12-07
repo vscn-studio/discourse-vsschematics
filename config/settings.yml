@@ -2,7 +2,7 @@ discourse_vsschematics:
   vsschematics_enabled:
     default: true
     client: true
-  vsschematics_ai_daily_limit:
+  vsschematics_ai_initial_credits:
     default: 3
     min: 0
   vsschematics_ai_model_id:

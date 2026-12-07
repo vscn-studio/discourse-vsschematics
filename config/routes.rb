@@ -7,6 +7,7 @@ DiscourseVsSchematics::Engine.routes.draw do
   get "/ai" => "ai_buildings#page"
   get "/ai/workspace" => "ai_buildings#workspace"
   get "/ai/quota" => "ai_buildings#quota"
+  post "/ai/redeem" => "ai_buildings#redeem"
   post "/ai/generate" => "ai_buildings#generate"
   get "/ai/requests/:request_id" => "ai_buildings#generation",
       constraints: { request_id: /[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}/ }
@@ -30,4 +31,9 @@ end
 
 Discourse::Application.routes.draw do
   mount ::DiscourseVsSchematics::Engine, at: "/schematics"
+
+  scope "/admin/plugins/discourse-vsschematics", constraints: AdminConstraint.new do
+    get "/credit-codes" => "discourse_vs_schematics/admin_credit_codes#index"
+    post "/credit-codes" => "discourse_vs_schematics/admin_credit_codes#create"
+  end
 end

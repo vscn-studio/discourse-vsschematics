@@ -2,7 +2,7 @@
 
 module Jobs
   class VsschematicsGenerateBlueprint < ::Jobs::Base
-    sidekiq_options retry: false
+    sidekiq_options queue: ::DiscourseVsSchematics::GenerationQueue::NAME, retry: false
 
     def execute(args)
       turns = ::DiscourseVsSchematics::AiTurn

@@ -2,25 +2,13 @@
 
 module Jobs
   class VsschematicsCheckGeneration < ::Jobs::Base
+    sidekiq_options queue: ::DiscourseVsSchematics::GenerationQueue::NAME
+
     INTERVAL = 2.minutes
 
     def self.schedule(payload)
       # Immediate jobs also execute delayed jobs inline in development and tests.
       ::Jobs.enqueue_in(INTERVAL, :vsschematics_check_generation, payload.dup) if ::Jobs.run_later?
-    end
-
-    def self.queue_phase
-      Discourse.cache.fetch("vsschematics-ai-queue-phase", expires_in: 30.seconds) do
-        if Sidekiq.paused?
-          "queue_paused"
-        elsif Sidekiq::ProcessSet.new(false).any? { |p| p.queues.include?("default") && !p.stopping? }
-          "queue_delayed"
-        else
-          "queue_offline"
-        end
-      end
-    rescue RedisClient::Error, Redis::BaseError
-      "queue_delayed"
     end
 
     def execute(args)

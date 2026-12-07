@@ -76,7 +76,7 @@ RSpec.describe "Vintage Story AI Builder" do
     expect(response).to have_http_status(:not_found)
   end
 
-  it "replays completed requests, counts revisions across versions and resets at midnight UTC" do
+  it "replays completed requests and charges for revisions across versions and calendar days" do
     sign_in(user)
     freeze_time(Time.utc(2026, 12, 6, 23, 55)) do
       generate_and_finish
@@ -96,16 +96,21 @@ RSpec.describe "Vintage Story AI Builder" do
     end
     freeze_time(Time.utc(2026, 12, 7)) do
       generate(options.merge(request_id: SecureRandom.uuid))
-      expect(response.parsed_body).to include("remaining" => 2)
+      expect(response).to have_http_status(:too_many_requests)
+      expect(response.parsed_body).to include("remaining" => 0)
+      generate
+      expect(response.parsed_body).to include("status" => "completed", "remaining" => 0)
     end
   end
 
   it "acknowledges slow generations, resumes on reopen and runs a replayed request only once" do
     sign_in(user)
-    SiteSetting.vsschematics_ai_daily_limit = 1
+    SiteSetting.vsschematics_ai_initial_credits = 1
     generate
     expect(response).to have_http_status(:accepted)
     expect(response.parsed_body).to include("status" => "pending", "phase" => "queued", "remaining" => 0)
+    expect(worker.jobs.sole.fetch("queue")).to eq("vsschematics_ai")
+    expect(checker.jobs.sole.fetch("queue")).to eq("vsschematics_ai")
     generate
     expect(response).to have_http_status(:accepted)
     expect(worker.jobs.size).to eq(1)
@@ -139,7 +144,7 @@ RSpec.describe "Vintage Story AI Builder" do
 
   it "releases failed or abandoned reservations and prevents expired jobs from running" do
     sign_in(user)
-    SiteSetting.vsschematics_ai_daily_limit = 1
+    SiteSetting.vsschematics_ai_initial_credits = 1
     generate
     abandoned = turns.sole
     abandoned.update!(updated_at: (turns::PENDING_LIFETIME + 1.minute).ago)
@@ -274,28 +279,66 @@ RSpec.describe "Vintage Story AI Builder" do
     expect(response.parsed_body).to include("status" => "completed", "remaining" => 1)
   end
 
-  it "identifies paused, unstaffed and backlogged queues before the reservation expires" do
+  it "recovers scheduled and ready legacy jobs once with the original site's payload" do
+    sign_in(user)
+    allow(provider).to receive(:job_token).and_return("first-encrypted-token", "second-encrypted-token")
+    generate
+    generate(options.merge(request_id: SecureRandom.uuid))
+    scheduled = checker.jobs.first.merge("queue" => "default")
+    ready = worker.jobs.last.merge("queue" => "default")
+    other_site = ready.deep_dup
+    other_site.fetch("args").sole.merge!("current_site_id" => "another-forum", "custom" => "other-token")
+
+    scheduled_jobs = instance_double(Sidekiq::ScheduledSet)
+    allow(Sidekiq::ScheduledSet).to receive(:new).and_return(scheduled_jobs)
+    allow(scheduled_jobs).to receive(:scan).with("Jobs::Vsschematics").and_return(
+      [Sidekiq::JobRecord.new(other_site), Sidekiq::JobRecord.new(scheduled)]
+    )
+    allow(Sidekiq::Queue).to receive(:new).with("default").and_return(
+      [Sidekiq::JobRecord.new(scheduled), Sidekiq::JobRecord.new(ready)]
+    )
+
+    Jobs::VsschematicsRecoverLegacyQueue.new.execute_onceoff({})
+    recovered = checker.jobs.drop(2)
+    expect(recovered.pluck("args")).to eq([scheduled.fetch("args"), ready.fetch("args")])
+    expect(recovered).to all(include("queue" => "vsschematics_ai"))
+    expect(recovered.none? { |job| job.key?("at") }).to be(true)
+  end
+
+  it "reports early pickup delays using the AI queue's consumers and actual latency" do
     sign_in(user)
     generate
     turn = turns.sole
-    turn.update!(created_at: 5.minutes.ago)
+    turn.update!(created_at: 30.seconds.ago)
     allow(Discourse).to receive(:cache).and_return(ActiveSupport::Cache::MemoryStore.new)
     allow(Sidekiq).to receive(:paused?).and_return(true)
     check_generation
     expect(response.parsed_body).to include("phase" => "queue_paused", "status" => "pending")
     Discourse.cache.clear
     allow(Sidekiq).to receive(:paused?).and_return(false)
-    allow(Sidekiq::ProcessSet).to receive(:new).with(false).and_return([])
+    ordinary = instance_double(Sidekiq::Process, queues: %w[default], stopping?: false)
+    quiet = instance_double(Sidekiq::Process, queues: %w[vsschematics_ai], stopping?: true)
+    allow(Sidekiq::ProcessSet).to receive(:new).with(false).and_return([ordinary, quiet])
     check_generation
     expect(response.parsed_body.fetch("phase")).to eq("queue_offline")
     Discourse.cache.clear
-    server = instance_double(Sidekiq::Process, queues: %w[default], stopping?: false)
+    server = instance_double(Sidekiq::Process, queues: %w[default vsschematics_ai], stopping?: false)
     allow(Sidekiq::ProcessSet).to receive(:new).with(false).and_return([server])
+    queue = instance_double(Sidekiq::Queue, latency: 0)
+    allow(Sidekiq::Queue).to receive(:new).with("vsschematics_ai").and_return(queue)
+    check_generation
+    expect(response.parsed_body.fetch("phase")).to eq("queued")
+    Discourse.cache.clear
+    allow(queue).to receive(:latency).and_return(30)
     check_generation
     expect(response.parsed_body.fetch("phase")).to eq("queue_delayed")
     turn.update!(started_at: 4.minutes.ago, updated_at: 4.minutes.ago)
     check_generation
     expect(response.parsed_body.fetch("phase")).to eq("recovering")
+    Discourse.cache.clear
+    allow(queue).to receive(:latency).and_raise(RedisClient::ConnectionError)
+    check_generation
+    expect(response.parsed_body.fetch("phase")).to eq("queue_unknown")
   end
 
   it "uses a member's custom endpoint and leaves credentials out of stored drafts and responses" do
@@ -433,6 +476,7 @@ RSpec.describe "Vintage Story AI Builder" do
     ) do |_, _, _, calls|
       generate_and_finish
       expect(response).to have_http_status(:ok)
+      expect(response.parsed_body).to include("status" => "completed", "remaining" => 2)
       expect(calls.sole).to include(user: user, feature_name: "vsschematics_ai")
     end
   end

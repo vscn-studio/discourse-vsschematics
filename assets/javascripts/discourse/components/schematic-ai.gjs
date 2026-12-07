@@ -39,7 +39,11 @@ export default class SchematicAi extends Component {
     this.draft?.version ||
     this.args.data.versions[0];
   @tracked remaining = this.args.data.remaining;
-  @tracked limit = this.args.data.limit;
+  granted = this.args.data.limit;
+  @tracked redemptionCode = "";
+  @tracked redeeming = false;
+  @tracked redeemedPoints = 0;
+  @tracked redemptionError;
   @tracked prompt = "";
   @tracked apiKey = "";
   @tracked assets;
@@ -99,48 +103,75 @@ export default class SchematicAi extends Component {
     );
   }
 
-  // Keep the composer usable across the daily reset, including a suspended browser tab.
-  dailyReset = modifier(() => {
-    let timer;
+  refreshBalance = modifier(() => {
     let active = true;
     const refresh = async () => {
+      if (document.hidden || this.busy) {
+        return;
+      }
       try {
-        const quota = await ajax("/schematics/ai/quota.json");
+        const result = await ajax("/schematics/ai/quota.json");
         if (active && !this.busy) {
-          this.remaining = quota.remaining;
-          this.limit = quota.limit;
+          this.updateBalance(result);
         }
       } catch {
-        // The generation response also updates the authoritative allowance.
+        // Generation and redemption responses also include the balance.
       }
     };
-    const schedule = () => {
-      const now = new Date();
-      clearTimeout(timer);
-      const midnight = new Date(now);
-      midnight.setUTCHours(24, 0, 0, 0);
-      timer = setTimeout(
-        () => {
-          refresh();
-          schedule();
-        },
-        midnight - now + 100
-      );
-    };
-    const visible = () => {
-      if (!document.hidden) {
-        refresh();
-        schedule();
-      }
-    };
-    schedule();
-    document.addEventListener("visibilitychange", visible);
+    document.addEventListener("visibilitychange", refresh);
     return () => {
       active = false;
-      clearTimeout(timer);
-      document.removeEventListener("visibilitychange", visible);
+      document.removeEventListener("visibilitychange", refresh);
     };
   });
+
+  updateBalance(result) {
+    // A poll started before a redemption can deliver its older balance later.
+    if (result.limit < this.granted || !Number.isInteger(result.remaining)) {
+      return;
+    }
+    this.granted = result.limit ?? this.granted;
+    this.remaining = result.remaining;
+  }
+
+  @action editCode(event) {
+    this.redemptionCode = event.target.value;
+    this.redeemedPoints = 0;
+    this.redemptionError = null;
+  }
+
+  get cannotRedeem() {
+    return this.redeeming || !this.redemptionCode.trim();
+  }
+
+  @action async redeem(event) {
+    event.preventDefault();
+    if (this.cannotRedeem) {
+      return;
+    }
+    this.redeeming = true;
+    this.redemptionError = null;
+    this.redeemedPoints = 0;
+    try {
+      const result = await ajax("/schematics/ai/redeem.json", {
+        type: "POST",
+        data: { redemption_code: this.redemptionCode.trim() },
+        ignoreUnsent: false,
+      });
+      if (!this.isDestroying) {
+        this.updateBalance(result);
+        this.redeemedPoints = result.points;
+        this.redemptionCode = "";
+      }
+    } catch (e) {
+      if (!this.isDestroying) {
+        this.updateBalance(e.jqXHR?.responseJSON || {});
+        this.redemptionError = extractError(e);
+      }
+    } finally {
+      this.redeeming = false;
+    }
+  }
 
   @action change(field, event) {
     this[field] = event.target.value;
@@ -199,8 +230,7 @@ export default class SchematicAi extends Component {
       }
       this.version = version;
       this.draft = result.draft;
-      this.remaining = result.remaining;
-      this.limit = result.limit;
+      this.updateBalance(result);
       this.restoreGeneration(result.generation);
     } catch (e) {
       event.target.value = this.version;
@@ -253,7 +283,7 @@ export default class SchematicAi extends Component {
   }
 
   applyGeneration(result) {
-    this.remaining = result.remaining;
+    this.updateBalance(result);
     this.error = result.error;
     this.pollDelay =
       this.phase === result.phase
@@ -276,7 +306,7 @@ export default class SchematicAi extends Component {
   handleRequestError(error, polling) {
     const xhr = error.jqXHR || error;
     if (Number.isInteger(xhr.responseJSON?.remaining)) {
-      this.remaining = xhr.responseJSON.remaining;
+      this.updateBalance(xhr.responseJSON);
     } else if (
       xhr.status === 0 ||
       xhr.status >= 500 ||
@@ -356,15 +386,42 @@ export default class SchematicAi extends Component {
     <section class="vss-page vss-ai">
       <header class="vss-heading"><h1>{{i18n "vsschematics.ai.title"}}</h1>
         {{#if this.currentUser}}
-          <span class="vss-ai-quota" {{this.dailyReset}}>{{i18n
-              "vsschematics.ai.quota"
+          <span class="vss-ai-quota" {{this.refreshBalance}}>{{i18n
+              "vsschematics.ai.balance"
               remaining=this.remaining
-              limit=this.limit
             }}</span>
         {{/if}}
       </header>
       <div class="vss-toolbar"><SchematicTabs @value="ai" /></div>
       {{#if this.currentUser}}
+        <form class="vss-ai-redeem" {{on "submit" this.redeem}}>
+          <label>{{i18n "vsschematics.ai.redemption_code"}}
+            <input
+              type="text"
+              autocomplete="off"
+              spellcheck="false"
+              maxlength="128"
+              value={{this.redemptionCode}}
+              disabled={{this.redeeming}}
+              {{on "input" this.editCode}}
+            />
+          </label>
+          <DButton
+            @type="submit"
+            @label="vsschematics.ai.redeem"
+            @disabled={{this.cannotRedeem}}
+          />
+          {{#if this.redeemedPoints}}
+            <span role="status">{{i18n
+                "vsschematics.ai.redeemed"
+                points=this.redeemedPoints
+              }}</span>
+          {{/if}}
+          {{#if this.redemptionError}}<span
+              class="vss-error"
+              role="alert"
+            >{{this.redemptionError}}</span>{{/if}}
+        </form>
         <div class="vss-ai-layout">
           <section class="vss-ai-chat">
             <div class="vss-ai-controls">
