@@ -1,6 +1,8 @@
 # frozen_string_literal: true
 
 require "net/http"
+require "timeout"
+require "json"
 
 module ::DiscourseVsSchematics
   class AiProvider
@@ -12,6 +14,14 @@ module ::DiscourseVsSchematics
     end
     class TimedOut < Failed
     end
+
+    MAX_BODY_BYTES = 512 * 1024
+    MAX_STREAM_BYTES = 16 * 1024 * 1024
+
+    STREAMING_UNSUPPORTED = /
+      stream(?:ing)?[^\n]{0,80}(?:not\s+supported|unsupported|must\s+be\s+false|disabled) |
+      (?:unsupported|does\s+not\s+support|unknown\s+parameter)[^\n]{0,80}\bstream(?:ing)?\b
+    /ix
 
     def self.encryptor
       key = Rails.application.key_generator.generate_key("vsschematics-ai-job", 32)
@@ -69,25 +79,22 @@ module ::DiscourseVsSchematics
       raise InvalidConfig
     end
 
-    def complete(instructions, messages)
-      if @community
-        prompt = ::DiscourseAi::Completions::Prompt.new(instructions, messages: messages)
-        max_tokens = @community.max_output_tokens.to_i
-        max_tokens = max_tokens.positive? ? [max_tokens, 4096].min : 4096
-        ::DiscourseAi::Completions::Llm.proxy(@community).generate(
-          prompt,
-          user: @user,
-          max_tokens: max_tokens,
-          feature_name: "vsschematics_ai"
-        )
-      else
-        chat = [{ role: "system", content: instructions }]
-        messages.each do |m|
-          chat << { role: m[:type] == :model ? "assistant" : "user", content: m[:content] }
+    def complete(instructions, messages, &on_content)
+      timeout = SiteSetting.vsschematics_ai_request_timeout_seconds
+      tokens = SiteSetting.vsschematics_ai_max_output_tokens
+      streaming = SiteSetting.vsschematics_ai_streaming
+      Timeout.timeout(timeout) do
+        if @community
+          community_completion(instructions, messages, tokens, streaming, &on_content)
+        else
+          chat = [{ role: "system", content: instructions }]
+          messages.each do |m|
+            chat << { role: m[:type] == :model ? "assistant" : "user", content: m[:content] }
+          end
+          custom_completion(chat, tokens, streaming, timeout, &on_content)
         end
-        custom_completion(chat)
       end
-    rescue TimedOut
+    rescue Failed
       raise
     rescue Timeout::Error, Errno::ETIMEDOUT
       raise TimedOut
@@ -105,7 +112,29 @@ module ::DiscourseVsSchematics
 
     private
 
-    def custom_completion(messages)
+    def community_completion(instructions, messages, tokens, streaming, &on_content)
+      limit = @community.max_output_tokens.to_i
+      prompt = ::DiscourseAi::Completions::Prompt.new(instructions, messages: messages)
+      # Discourse AI streams when given a block and returns the assembled reply.
+      if streaming
+        on_partial = proc do |partial|
+          if on_content && partial.is_a?(String) && !partial.empty?
+            on_content.call
+            on_content = nil
+          end
+        end
+      end
+      result = ::DiscourseAi::Completions::Llm.proxy(@community).generate(
+        prompt,
+        user: @user,
+        max_tokens: limit.positive? ? [tokens, limit].min : tokens,
+        feature_name: "vsschematics_ai",
+        &on_partial
+      )
+      result.is_a?(Array) ? result.grep(String).join : result
+    end
+
+    def custom_completion(messages, tokens, streaming, timeout, &on_content)
       detector = ::FinalDestination::SSRFDetector
       ips = detector.lookup_and_filter_ips(@uri.hostname, timeout: 5)
       # Site-wide trusted internal hosts are for administrators' integrations.
@@ -115,23 +144,78 @@ module ::DiscourseVsSchematics
       http.ipaddr = ip
       http.use_ssl = true
       http.open_timeout = 8
-      http.read_timeout = 6.minutes.to_i
+      http.read_timeout = timeout
       http.write_timeout = 10
       request = Net::HTTP::Post.new(@uri.request_uri, "Content-Type" => "application/json")
       request["Authorization"] = "Bearer #{@key}" unless @key.empty?
-      request.body = JSON.generate(model: @model, messages: messages, max_tokens: 4096)
-      body = +""
+      reasoning_model = @model.split("/").last.to_s.match?(/\A(?:o\d|gpt-5)(?:[-.]|\z)/i)
+      token_field = reasoning_model ? :max_completion_tokens : :max_tokens
+      payload = { model: @model, messages: messages, token_field => tokens }
+      payload[:stream] = true if streaming
       http.start do |connection|
-        connection.request(request) do |response|
-          raise TimedOut if %w[408 504 524].include?(response.code)
-          raise Failed unless response.is_a?(Net::HTTPSuccess)
-          response.read_body do |chunk|
-            raise Failed if body.bytesize + chunk.bytesize > 512 * 1024
-            body << chunk
+        loop do
+          request.body = JSON.generate(payload)
+          connection.request(request) do |response|
+            raise TimedOut if %w[408 504 524].include?(response.code)
+            if payload[:stream] && %w[400 422].include?(response.code)
+              raise Failed unless STREAMING_UNSUPPORTED.match?(read_body(response))
+              payload.delete(:stream)
+              next
+            end
+            raise Failed unless response.is_a?(Net::HTTPSuccess)
+            return read_stream(response, &on_content) if response.content_type == "text/event-stream"
+            return JSON.parse(read_body(response)).dig("choices", 0, "message", "content")
           end
         end
       end
-      JSON.parse(body).dig("choices", 0, "message", "content")
+    end
+
+    def read_body(response)
+      body = +"".b
+      response.read_body do |chunk|
+        raise Failed if body.bytesize + chunk.bytesize > MAX_BODY_BYTES
+        body << chunk
+      end
+      body
+    end
+
+    def read_stream(response, &on_content)
+      # Use a binary buffer because an HTTP chunk can split a UTF-8 character or an SSE delimiter.
+      buffer = +"".b
+      content = +""
+      received = 0
+      response.read_body do |chunk|
+        received += chunk.bytesize
+        raise Failed if received > MAX_STREAM_BYTES
+        buffer << chunk.b
+        while (boundary = buffer.match(/\r?\n\r?\n/))
+          event = buffer.slice!(0, boundary.end(0))
+          return content if append_event(event, content, &on_content)
+        end
+        raise Failed if buffer.bytesize > MAX_BODY_BYTES
+      end
+      return content if append_event(buffer, content, &on_content)
+      raise Failed
+    end
+
+    def append_event(event, content)
+      raise Failed if event.bytesize > MAX_BODY_BYTES
+      data = event.each_line.filter_map do |line|
+        line.delete_prefix("data:").strip if line.start_with?("data:")
+      end.join("\n")
+      return false if data.empty?
+      return true if data == "[DONE]"
+      packet = JSON.parse(data)
+      raise Failed if packet["error"]
+      choice = packet.dig("choices", 0)
+      return false unless choice
+      fragment = choice.dig("delta", "content")
+      if fragment.is_a?(String) && !fragment.empty?
+        yield if content.empty? && block_given?
+        raise Failed if content.bytesize + fragment.bytesize > MAX_BODY_BYTES
+        content << fragment
+      end
+      !!choice["finish_reason"]
     end
   end
 end

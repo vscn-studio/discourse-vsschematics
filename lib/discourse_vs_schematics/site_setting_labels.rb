@@ -5,8 +5,7 @@ module ::DiscourseVsSchematics
     def humanized_names(name)
       case name.to_s
       when "vsschematics_enabled" then I18n.t("vsschematics.enable_gallery")
-      when "vsschematics_ai_daily_limit" then I18n.t("vsschematics.ai_daily_limit")
-      when "vsschematics_ai_model_id" then I18n.t("vsschematics.ai_model_id")
+      when /\Avsschematics_ai_/ then I18n.t("vsschematics.#{name.to_s.delete_prefix("vsschematics_")}")
       else super
       end
     end

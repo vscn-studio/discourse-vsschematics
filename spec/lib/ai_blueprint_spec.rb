@@ -136,7 +136,7 @@ RSpec.describe DiscourseVsSchematics::AiBlueprint do
       '{"lookup":[{"q":"knottedrope-leather","kind":"item"}]}'
     end
     expect(provider).to receive(:complete).ordered do |_, messages|
-      expect(JSON.parse(messages.last[:content]).first["matches"].first).to include(
+      expect(JSON.parse(messages.last[:content]).dig("results", 0, "matches", 0)).to include(
         "code" => "game:knottedrope-leather"
       )
       JSON.generate(plan)
@@ -144,5 +144,51 @@ RSpec.describe DiscourseVsSchematics::AiBlueprint do
     expect(
       DiscourseVsSchematics::AiDesigner.generate(new_catalog, provider, "加一个箱子", previous).plan
     ).to eq(plan)
+  end
+
+  it "finds materials inside Chinese sentences and ignores dimensions in the initial palette" do
+    matches = catalog.search("做一间 7 × 9 的花岗岩圆石小屋，箱子里放三根木棍")
+    expect(matches.map { |r| r["code"] }).to include("game:cobblestone-granite", "game:stick")
+    expect(catalog.search("7 × 9")).to be_empty
+    expect(catalog.search("7x9")).to be_empty
+    expect(catalog.search("门", "block").map { |r| r["zh"] }).to all(include("门"))
+    expect(catalog.search("game:water-still-7", "block").map { |r| r["code"] }).to eq(["game:water-still-7"])
+  end
+
+  it "pinpoints the invalid operation, repairs an incremental revision and preserves the parent" do
+    provider = double
+    phases = []
+    parent = double(plan: plan, conversation: [])
+    added = { "block" => "game:glass-plain", "from" => [3, 1, 0] }
+    revision = plan.except("operations").merge("append_operations" => [added])
+    expect(provider).to receive(:complete).ordered do |_, messages, &on_content|
+      expect(JSON.parse(messages.first[:content])["detail"]).to include("roofline")
+      on_content.call
+      revision.merge("append_operations" => [added.merge("block" => "game:invented")]).to_json
+    end
+    expect(provider).to receive(:complete).ordered do |_, messages|
+      expect(JSON.parse(messages.last[:content]).fetch("correct_design")).to include("operations[5]", "game:invented")
+      revision.to_json
+    end
+    result = DiscourseVsSchematics::AiDesigner.generate(catalog, provider, "加一扇窗", parent, detail_level: "detailed") do |phase|
+      phases << phase
+    end
+    expect(result.plan["operations"]).to eq(plan["operations"] + [added])
+    expect(parent.plan["operations"].size).to eq(5)
+    expect(phases).to eq(%w[running receiving repairing])
+  end
+
+  it "bounds lookups and malformed JSON repairs, including when repairs are disabled" do
+    provider = double
+    designer = DiscourseVsSchematics::AiDesigner
+    expect(provider).to receive(:complete).twice.and_return('{"lookup":[{"q":"oak"}]}', '{"name":')
+    expect {
+      designer.generate(catalog, provider, "hut", nil, lookup_rounds: 0, repair_attempts: 1)
+    }.to raise_error(described_class::Invalid, /malformed/)
+
+    expect(provider).to receive(:complete).once.and_return('{"name":')
+    expect {
+      designer.generate(catalog, provider, "hut", nil, repair_attempts: 0)
+    }.to raise_error(described_class::Invalid)
   end
 end

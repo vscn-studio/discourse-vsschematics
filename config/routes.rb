@@ -11,6 +11,7 @@ DiscourseVsSchematics::Engine.routes.draw do
   get "/ai/requests/:request_id" => "ai_buildings#generation",
       constraints: { request_id: /[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}/ }
   get "/ai/:id/download" => "ai_buildings#download", constraints: { id: /\d+/ }
+  get "/ai/:id/preview" => "ai_buildings#preview", constraints: { id: /\d+/ }
   scope "/:id", constraints: { id: /\d+/ } do
     get "/" => "blueprints#page"
     get "/details" => "blueprints#show"

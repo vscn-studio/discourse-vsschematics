@@ -13,7 +13,7 @@ module ::DiscourseVsSchematics
 
     scope :completed, -> { where.not(plan: nil) }
     scope :pending, -> { where(plan: nil, error_code: nil) }
-    # Allow for up to three model calls, including slow reasoning models.
+    # Recovery may restart a job within this window. Each active model round renews its reservation.
     PENDING_LIFETIME = 30.minutes
     scope :live, ->(now = Time.now.utc) { pending.where(updated_at: (now - PENDING_LIFETIME)..) }
     scope :restartable,
@@ -25,7 +25,7 @@ module ::DiscourseVsSchematics
       [SiteSetting.vsschematics_ai_daily_limit - used, 0].max
     end
 
-    def self.reserve(user, request_id, version, prompt, parent)
+    def self.reserve(user, request_id, version, prompt, parent, detail_level: nil)
       transaction do
         ::User.lock.find(user.id)
         now = Time.now.utc
@@ -34,14 +34,22 @@ module ::DiscourseVsSchematics
         existing = turns.find_by(request_id: request_id)
         if existing
           unless existing.game_version == version && existing.prompt == prompt &&
-                   existing.parent_id == parent&.id
+                   existing.parent_id == parent&.id &&
+                   (detail_level.nil? || existing.detail_level == detail_level)
             raise Conflict
           end
           existing
         else
           raise QuotaExceeded if remaining(user, now).zero?
           turn =
-            turns.create!(request_id: request_id, game_version: version, prompt: prompt, parent: parent)
+            turns.create!(
+              request_id: request_id,
+              game_version: version,
+              prompt: prompt,
+              parent: parent,
+              detail_level:
+                detail_level || parent&.detail_level || SiteSetting.vsschematics_ai_default_detail
+            )
           yield turn if block_given?
           turn
         end
@@ -73,11 +81,12 @@ module ::DiscourseVsSchematics
       end
     end
 
-    def conversation
+    def conversation(limit: 12)
       turns = []
       cursor = self
-      while cursor && turns.length < 12
+      while cursor && turns.length < limit
         turns << { prompt: cursor.prompt, reply: cursor.plan.fetch("reply") }
+        break if turns.length == limit
         cursor = cursor.parent
       end
       turns.reverse
@@ -85,6 +94,11 @@ module ::DiscourseVsSchematics
 
     def blueprint
       AiBlueprint.new(plan, GameCatalog.for(game_version))
+    end
+
+    def preview
+      key = "vsschematics:preview:v1:#{cache_key_with_version}"
+      Discourse.cache.fetch(key, expires_in: 15.minutes) { blueprint.preview }
     end
   end
 end

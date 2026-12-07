@@ -86,17 +86,17 @@ function shapeParts(shape, row) {
 
 async function blockShape(row, assets, cube, count) {
   if (!cube && row.shape && assets) {
-    const file = await assets.find("shapes", row.shape);
-    if (file && file.size <= 4 * 1024 * 1024) {
-      try {
+    try {
+      const file = await assets.find("shapes", row.shape);
+      if (file && file.size <= 4 * 1024 * 1024) {
         const shape = JSON.parse((await file.text()).replace(/^\uFEFF/, ""));
         const parts = shapeParts(shape, row);
         if (parts.length && parts.length * count <= 150000) {
           return { parts, shape };
         }
-      } catch {
-        // Some runtime/animated shapes have no static element representation.
       }
+    } catch {
+      // A missing permission or unreadable shape still has catalog selection boxes.
     }
   }
   const boxes = cube || !row.boxes?.length ? [[0, 0, 0, 1, 1, 1]] : row.boxes;
@@ -211,8 +211,13 @@ export async function createLocalPreview(canvas, data, assets, signal) {
     let map;
     if (assets && path) {
       if (!maps.has(path)) {
-        const file = await assets.find("textures", path);
-        const texture = file && (await textureFromBlob(file, signal));
+        let texture;
+        try {
+          const file = await assets.find("textures", path);
+          texture = file && (await textureFromBlob(file, signal));
+        } catch {
+          signal.throwIfAborted();
+        }
         if (texture) {
           resources.add(texture);
         } else {
@@ -248,6 +253,7 @@ export async function createLocalPreview(canvas, data, assets, signal) {
         cube,
         instances.length
       );
+      signal.throwIfAborted();
       const buckets = new Map();
       for (const part of parts) {
         for (const [i, side] of sides.entries()) {

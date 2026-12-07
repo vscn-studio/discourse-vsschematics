@@ -171,6 +171,57 @@ RSpec.describe "Vintage Story AI Builder" do
     expect(turns.sole.error_code).to eq("queue_failed")
   end
 
+  it "loads a saved draft independently of geometry and serves its private preview from cache" do
+    sign_in(user)
+    generate(options.merge(detail_level: "detailed"))
+    perform_job
+    turn = turns.sole
+    get "/schematics/ai/workspace.json", params: { include_preview: false }
+    expect(response.parsed_body.fetch("draft")).to include("id" => turn.id, "detail_level" => "detailed")
+    expect(response.parsed_body.fetch("draft")).not_to have_key("preview")
+    get "/schematics/ai/requests/#{turn.request_id}.json", params: { include_preview: false }
+    expect(response.parsed_body.fetch("draft")).not_to have_key("preview")
+
+    allow(Discourse).to receive(:cache).and_return(ActiveSupport::Cache::MemoryStore.new)
+    expect(DiscourseVsSchematics::AiBlueprint).to receive(:new).once.and_call_original
+    2.times do
+      get "/schematics/ai/#{turn.id}/preview.json"
+      expect(response.parsed_body.fetch("indices").size).to eq(35)
+    end
+    sign_in(Fabricate(:user))
+    get "/schematics/ai/#{turn.id}/preview.json"
+    expect(response).to have_http_status(:not_found)
+  end
+
+  it "restores generation options and applies site budgets to a single reservation" do
+    sign_in(user)
+    SiteSetting.vsschematics_ai_default_detail = "simple"
+    SiteSetting.vsschematics_ai_lookup_rounds = 0
+    SiteSetting.vsschematics_ai_repair_attempts = 1
+    generate(options.merge(detail_level: "unknown"))
+    expect(response).to have_http_status(:unprocessable_entity)
+    expect(turns.count).to eq(0)
+    generate
+    get "/schematics/ai/workspace.json"
+    expect(response.parsed_body.fetch("generation")).to include("detail_level" => "simple")
+    expect(response.parsed_body.fetch("default_detail")).to eq("simple")
+    generate(options.merge(detail_level: "detailed"))
+    expect(response).to have_http_status(:conflict)
+    expect(provider).to receive(:complete).ordered do |_, messages|
+      expect(JSON.parse(messages.first.fetch(:content))).to include("lookup_rounds_left" => 0)
+      "incomplete"
+    end
+    expect(provider).to receive(:complete).ordered do
+      check_generation
+      expect(response.parsed_body.fetch("phase")).to eq("repairing")
+      plan.to_json
+    end
+    perform_job
+    check_generation
+    expect(response.parsed_body).to include("status" => "completed", "remaining" => 2)
+    expect(turns.count).to eq(1)
+  end
+
   it "recovers a lost delivery and respects a live worker's database session" do
     sign_in(user)
     generate
@@ -253,7 +304,8 @@ RSpec.describe "Vintage Story AI Builder" do
     endpoint =
       stub_request(:post, "https://models.example.com/v1/chat/completions")
         .with(headers: { "Authorization" => "Bearer test-secret" }) do |req|
-          JSON.parse(req.body)["model"] == "builder"
+          JSON.parse(req.body).slice("model", "stream", "max_tokens") ==
+            { "model" => "builder", "stream" => true, "max_tokens" => 4096 }
         end
         .to_return(status: 200, body: { choices: [{ message: { content: plan.to_json } }] }.to_json)
     generate(
@@ -306,6 +358,37 @@ RSpec.describe "Vintage Story AI Builder" do
       "error" => I18n.t("vsschematics.ai_errors.provider_timeout")
     )
     expect(turns.sole.error_code).to eq("provider_timeout")
+  end
+
+  it "respects the streaming switch and token budget for a custom reasoning model" do
+    sign_in(user)
+    allow(DiscourseVsSchematics::AiProvider).to receive(:new).and_call_original
+    SiteSetting.vsschematics_ai_streaming = false
+    SiteSetting.vsschematics_ai_max_output_tokens = 8192
+    stub_request(:post, "https://models.example.com/v1/chat/completions")
+      .with { |req|
+        payload = JSON.parse(req.body)
+        payload["max_completion_tokens"] == 8192 && !payload.key?("max_tokens") && !payload["stream"]
+      }
+      .to_return(status: 200, body: { choices: [{ message: { content: plan.to_json } }] }.to_json)
+    generate_and_finish(
+      options.merge(mode: "custom", custom: { endpoint: "https://models.example.com/v1", model: "o3-mini" })
+    )
+    expect(response.parsed_body).to include("status" => "completed", "remaining" => 2)
+  end
+
+  it "uses plain JSON if a custom endpoint explicitly rejects streaming" do
+    sign_in(user)
+    allow(DiscourseVsSchematics::AiProvider).to receive(:new).and_call_original
+    endpoint = "https://models.example.com/v1/chat/completions"
+    streamed = stub_request(:post, endpoint).with { |r| JSON.parse(r.body)["stream"] }
+      .to_return(status: 400, body: '{"error":{"message":"Streaming is not supported"}}')
+    plain = stub_request(:post, endpoint).with { |r| !JSON.parse(r.body).key?("stream") }
+      .to_return(status: 200, body: { choices: [{ message: { content: plan.to_json } }] }.to_json)
+    generate_and_finish(options.merge(mode: "custom", custom: { endpoint: endpoint, model: "builder" }))
+    expect(response.parsed_body).to include("status" => "completed", "remaining" => 2)
+    expect(streamed).to have_been_requested.once
+    expect(plain).to have_been_requested.once
   end
 
   it "identifies a gateway timeout reported by the community model during a revision" do

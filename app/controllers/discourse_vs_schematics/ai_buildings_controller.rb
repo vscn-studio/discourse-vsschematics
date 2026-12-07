@@ -5,7 +5,7 @@ module ::DiscourseVsSchematics
     requires_plugin PLUGIN_NAME
     skip_before_action :check_xhr, only: %i[page download]
     before_action(except: :page) { response.headers["Cache-Control"] = "private, no-store" }
-    before_action :ensure_logged_in, only: %i[quota generate generation download]
+    before_action :ensure_logged_in, only: %i[quota generate generation preview download]
 
     rescue_from(AiProvider::Unavailable) { fail_request(:no_model, :service_unavailable) }
     rescue_from(AiProvider::InvalidConfig) { fail_request(:custom_config, :unprocessable_entity) }
@@ -28,7 +28,9 @@ module ::DiscourseVsSchematics
         if latest && latest.plan.nil?
           turn = latest.parent
           generation =
-            generation_state(latest).merge(version: latest.game_version, prompt: latest.prompt)
+            generation_state(latest).merge(
+              version: latest.game_version, prompt: latest.prompt, detail_level: latest.detail_level
+            )
         else
           turn = latest
         end
@@ -36,6 +38,7 @@ module ::DiscourseVsSchematics
       render json: {
                versions: GameCatalog::VERSIONS,
                community_model: AiProvider.community_model&.display_name,
+               default_detail: SiteSetting.vsschematics_ai_default_detail,
                **allowance,
                generation: generation,
                draft: turn && draft(turn)
@@ -46,6 +49,10 @@ module ::DiscourseVsSchematics
       version = game_version!
       prompt = params[:prompt]
       request_id = params[:request_id]
+      detail = params[:detail_level]
+      if !detail.nil? && !AiDesigner::DETAIL_LEVELS.key?(detail)
+        return fail_request(:invalid_detail, :unprocessable_entity)
+      end
       unless prompt.is_a?(String) && prompt.strip.size.between?(1, 2000) &&
                !prompt.include?("\0") && request_id.is_a?(String) &&
                /\A[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\z/i.match?(request_id)
@@ -58,7 +65,7 @@ module ::DiscourseVsSchematics
       options =
         custom.is_a?(ActionController::Parameters) ? custom.permit(:endpoint, :model, :api_key) : {}
       turn =
-        AiTurn.reserve(current_user, request_id, version, prompt.strip, parent) do |reservation|
+        AiTurn.reserve(current_user, request_id, version, prompt.strip, parent, detail_level: detail) do |reservation|
           provider = AiProvider.new(current_user, params[:mode], options)
           DB.after_commit { enqueue_generation(reservation, provider) }
         end
@@ -67,6 +74,10 @@ module ::DiscourseVsSchematics
 
     def generation
       render_generation(AiTurn.where(user: current_user).find_by!(request_id: params[:request_id]))
+    end
+
+    def preview
+      render json: owned_turns.find(params[:id]).preview
     end
 
     def download
@@ -109,13 +120,18 @@ module ::DiscourseVsSchematics
           error: I18n.t("vsschematics.ai_errors.#{reason}", request_id: turn.request_id)
         )
       end
-      result.merge(status: "pending", phase: pending_phase(turn))
+      result.merge(
+        status: "pending", phase: pending_phase(turn),
+        elapsed_seconds: [(Time.current - turn.created_at).to_i, 0].max
+      )
     end
 
     def pending_phase(turn)
       recent = ::Jobs::VsschematicsCheckGeneration::INTERVAL.ago
       if turn.started_at
-        return "running" if turn.updated_at >= recent || !turn.with_generation_lock { true }
+        if turn.updated_at >= recent || !turn.with_generation_lock { true }
+          return turn.generation_phase || "running"
+        end
       elsif turn.created_at >= recent
         return "queued"
       end
@@ -147,13 +163,16 @@ module ::DiscourseVsSchematics
     end
 
     def draft(turn)
-      {
+      result = {
         id: turn.id,
         version: turn.game_version,
         name: turn.plan.fetch("name"),
-        conversation: turn.conversation,
-        preview: turn.blueprint.preview
+        detail_level: turn.detail_level,
+        conversation: turn.conversation
       }
+      # Older clients receive the inline preview. The workspace can request the geometry separately.
+      result[:preview] = turn.preview unless params[:include_preview].to_s == "false"
+      result
     end
 
     def fail_request(reason, status)

@@ -187,6 +187,9 @@ button.vss-favorite {
   color: var(--primary-high);
   font-size: var(--font-down-1);
   pointer-events: none;
+  button {
+    pointer-events: auto;
+  }
 }
 .vss-view-tools {
   position: absolute;
@@ -373,6 +376,19 @@ button.vss-favorite {
 }
 .vss-ai-result {
   justify-content: space-between;
+}
+.vss-preview--map canvas {
+  object-fit: contain;
+  image-rendering: pixelated;
+  cursor: default;
+  touch-action: auto;
+}
+.vss-map-caption {
+  position: absolute;
+  inset-block-end: 0;
+  padding: 0.25rem 0.5rem;
+  background: var(--secondary);
+  font-size: var(--font-down-1);
 }
 .vss-game-folder {
   border-top: 1px solid var(--primary-low);

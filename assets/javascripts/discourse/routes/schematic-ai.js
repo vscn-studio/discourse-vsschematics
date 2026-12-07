@@ -4,7 +4,9 @@ import { i18n } from "discourse-i18n";
 
 export default class SchematicAiRoute extends DiscourseRoute {
   model() {
-    return ajax("/schematics/ai/workspace.json");
+    return ajax("/schematics/ai/workspace.json", {
+      data: { include_preview: false },
+    });
   }
 
   titleToken() {

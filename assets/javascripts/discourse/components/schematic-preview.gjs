@@ -8,6 +8,7 @@ import getURL from "discourse/lib/get-url";
 import DButton from "discourse/ui-kit/d-button";
 import dIcon from "discourse/ui-kit/helpers/d-icon";
 import { i18n } from "discourse-i18n";
+import drawHeightMap from "../lib/schematic-height-map";
 
 let cardQueue = Promise.resolve();
 
@@ -62,7 +63,10 @@ export default class SchematicPreview extends Component {
         }
       } catch (error) {
         if (!signal.aborted) {
-          this.state = "failed";
+          this.state =
+            draft && drawHeightMap(canvas, draft.preview)
+              ? "height-map"
+              : "failed";
         }
       }
     };
@@ -140,9 +144,16 @@ export default class SchematicPreview extends Component {
   get failed() {
     return this.state === "failed";
   }
+  get heightMap() {
+    return this.state === "height-map";
+  }
 
   <template>
-    <div class="vss-preview {{if @interactive 'vss-preview--interactive'}}">
+    <div
+      class="vss-preview
+        {{if @interactive 'vss-preview--interactive'}}
+        {{if this.heightMap 'vss-preview--map'}}"
+    >
       {{#if @interactive}}
         <canvas
           aria-label={{if @draft @draft.name @blueprint.manifest.name}}
@@ -160,17 +171,21 @@ export default class SchematicPreview extends Component {
           {{this.mount @blueprint false}}
         ></canvas>
       {{/if}}
-      {{#unless this.ready}}
-        <span class="vss-preview-status" role="status">{{dIcon "cube"}}
-          {{#if this.failed}}{{i18n
-              (if
-                @draft
-                "vsschematics.ai.preview_failed"
-                "vsschematics.preview_failed"
-              )
-            }}{{else}}{{i18n "vsschematics.preview_loading"}}{{/if}}
-        </span>
-      {{/unless}}
+      {{#if this.heightMap}}
+        <span class="vss-map-caption">{{i18n
+            "vsschematics.ai.height_map"
+          }}</span>
+      {{else}}{{#unless this.ready}}
+          <span class="vss-preview-status" role="status">{{dIcon "cube"}}
+            {{#if this.failed}}{{i18n
+                (if
+                  @draft
+                  "vsschematics.ai.preview_failed"
+                  "vsschematics.preview_failed"
+                )
+              }}{{else}}{{i18n "vsschematics.preview_loading"}}{{/if}}
+          </span>
+        {{/unless}}{{/if}}
       {{#if @interactive}}
         {{#if this.ready}}
           <div

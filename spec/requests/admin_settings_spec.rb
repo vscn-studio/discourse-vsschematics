@@ -22,7 +22,10 @@ RSpec.describe "Vintage Story blueprint gallery admin settings" do
       get "/admin/site_settings.json", params: { plugin: plugin_name }
       expect(response).to have_http_status(:ok)
       settings = response.parsed_body.fetch("site_settings").select { |entry| entry["plugin"] == plugin_name }
-      expect(settings.map { |s| s.fetch("setting") }).to include("vsschematics_ai_daily_limit", "vsschematics_ai_model_id")
+      expect(settings.map { |s| s.fetch("setting") }).to include(
+        *%w[daily_limit model_id streaming request_timeout_seconds max_output_tokens lookup_rounds repair_attempts default_detail].map { |key| "vsschematics_ai_#{key}" }
+      )
+      expect(settings.map { |s| s.fetch("humanized_name") }.join).not_to include("translation missing")
       expect(settings.find { |s| s["setting"] == "vsschematics_enabled" }).to include(
         "setting" => "vsschematics_enabled",
         "category" => "discourse_vsschematics",

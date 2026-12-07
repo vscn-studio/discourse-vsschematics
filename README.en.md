@@ -18,8 +18,10 @@ Open `/schematics` on your Discourse forum to browse Vintage Story buildings sha
 2. Use the community model or enter a public OpenAI-compatible HTTPS endpoint reachable from the forum, a model ID, and any required API key. Both a base URL ending in `/v1` and a full `/chat/completions` URL are supported. The forum sends the design request, conversation, and relevant registry data to the selected service. The custom API key is used for requests from the current page session.
 3. Ask for a 7 × 9 oak cabin with a south-facing door. Follow up with changes such as a chiseled granite windowsill or a chest containing three sticks. Each member has three successful generations or revisions per day by default, shared across both model options. The allowance resets at midnight UTC.
    Sidekiq processes the generation in the background. You can leave and reopen AI Builder to check queue or generation progress and download the result. A replacement worker can resume a pending request after a restart. The request counts once towards the daily allowance. A model service timeout restores the reserved allowance.
+   Choose Simple, Balanced or Detailed under **Building detail**. The status shows when the model starts sending a response, uses a material lookup or corrects a validation error. The model can return just the changed operations for a revision. The saved draft always contains the complete validated design.
 4. Select the local Vintage Story installation or its `assets` directory. The browser reads shapes and PNG textures on the device. Browsers with persistent directory handles can reconnect to the previous folder. With the directory-input fallback, choose the folder again when reopening the page. Missing textures use material colors, and dynamic shapes may use their selection boxes.
 5. Inspect the preview and download the `.vsbp` to open in BuildWright. Files preserve fluid layers, face decorations, ordinary chest inventories, and 16³ chisel cuboids. Only the author can access a draft or download it. To share the result, open it in the game and use the gallery export workflow below.
+   The download is available as soon as the draft is saved. Geometry loads separately and can be retried with **Reload preview**. If the browser cannot draw the 3D view, it shows a top view with lighter colors for higher blocks.
 
 ## Share a blueprint from the game
 
@@ -62,7 +64,7 @@ cd /var/discourse
 
 ### Local development
 
-Run these commands from the Discourse source root. If you already have a local checkout, put it in `plugins/discourse-vsschematics` and start with the migration. Restart Rails and the frontend development server, then visit `/schematics`.
+Run these commands from the Discourse source root. If you already have a local checkout, put it in `plugins/discourse-vsschematics` and start with the migration. Restart Rails, Sidekiq and the frontend development server, then visit `/schematics`.
 
 ```sh
 git clone https://github.com/vscn-studio/discourse-vsschematics.git plugins/discourse-vsschematics
@@ -72,6 +74,17 @@ RAILS_ENV=development LOAD_PLUGINS=1 bundle exec rake db:migrate
 ## Site settings and backups
 
 Open **Vintage Story Blueprint Gallery** settings in the admin plugin list. The `vsschematics_enabled` switch is on by default and controls the sidebar link, gallery, AI Builder, and file endpoints. Set the daily allowance per member with `vsschematics_ai_daily_limit`. To offer a community model, enable Discourse AI and configure its default text model, or set `vsschematics_ai_model_id` to an existing model’s numeric ID. A value of 0 follows the Discourse AI default. The custom endpoint option also works independently.
+
+| AI Builder setting | Default | Effect |
+| --- | --- | --- |
+| `vsschematics_ai_request_timeout_seconds` | 360 seconds | Total time per model call, from 15 to 900 seconds. The upstream gateway may time out earlier. |
+| `vsschematics_ai_streaming` | On | Receive the response incrementally. If a custom endpoint explicitly rejects streaming, the plugin requests ordinary JSON within the same deadline. |
+| `vsschematics_ai_max_output_tokens` | 4096 | Output budget per call, from 512 to 16384 tokens. Community models also respect their own output limit. |
+| `vsschematics_ai_lookup_rounds` | 1 | Additional material lookup rounds, from 0 to 2. Set to 0 to use the initial palette only. |
+| `vsschematics_ai_repair_attempts` | 1 | Number of corrections the model may make after validation fails, from 0 to 2. |
+| `vsschematics_ai_default_detail` | `balanced` | Initial detail for new designs. Choices are `simple`, `balanced` and `detailed`. |
+
+Lookups and repairs may add model calls and provider costs. The forum counts one generation per successfully saved blueprint.
 
 If an upload returns HTTP 413, check the reverse proxy's request body limit. It must accommodate the entire export plus multipart form overhead. The forum stores blueprints, meshes, atlases, metadata, and favorites in PostgreSQL. Restoring the database backup restores the gallery.
 

@@ -1,6 +1,6 @@
 import Component from "@glimmer/component";
 import { tracked } from "@glimmer/tracking";
-import { fn } from "@ember/helper";
+import { concat, fn } from "@ember/helper";
 import { on } from "@ember/modifier";
 import { action } from "@ember/object";
 import { service } from "@ember/service";
@@ -15,6 +15,20 @@ import { i18n } from "discourse-i18n";
 import SchematicGameFolder from "./schematic-game-folder";
 import SchematicPreview from "./schematic-preview";
 import SchematicTabs from "./schematic-tabs";
+
+function newRequestId() {
+  if (crypto.randomUUID) {
+    return crypto.randomUUID();
+  }
+  // Public HTTP origins can use getRandomValues but may not expose randomUUID.
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  bytes[6] = (bytes[6] & 0x0f) | 0x40;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join(
+    ""
+  );
+  return hex.replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/, "$1-$2-$3-$4-$5");
+}
 
 export default class SchematicAi extends Component {
   @service currentUser;
@@ -32,9 +46,14 @@ export default class SchematicAi extends Component {
   @tracked switchingVersion = false;
   @tracked generating = false;
   @tracked phase;
+  @tracked elapsed = 0;
   @tracked error;
+  @tracked failedPreviewId;
+  @tracked detailLevel;
+  detailLevels = ["simple", "balanced", "detailed"];
   requestId;
   pollTimer;
+  pollDelay = 2500;
 
   constructor() {
     super(...arguments);
@@ -133,8 +152,36 @@ export default class SchematicAi extends Component {
     this.assets = assets;
   }
 
+  loadPreview = modifier((_, [draft]) => {
+    let active = true;
+    const request = ajax(`/schematics/ai/${draft.id}/preview.json`, {
+      ignoreUnsent: false,
+    });
+    request.then(
+      (preview) => {
+        if (active && this.draft === draft) {
+          this.draft = { ...draft, preview };
+        }
+      },
+      () => {
+        if (active && this.draft === draft) {
+          this.failedPreviewId = draft.id;
+        }
+      }
+    );
+    return () => {
+      active = false;
+      request.abort();
+    };
+  });
+
+  @action retryPreview() {
+    this.failedPreviewId = null;
+  }
+
   @action newDesign() {
     this.draft = null;
+    this.detailLevel = this.args.data.default_detail || "balanced";
     this.prompt = "";
     this.error = null;
     this.requestId = null;
@@ -145,7 +192,7 @@ export default class SchematicAi extends Component {
     this.switchingVersion = true;
     try {
       const result = await ajax("/schematics/ai/workspace.json", {
-        data: { version },
+        data: { version, include_preview: false },
       });
       if (this.isDestroying) {
         return;
@@ -164,19 +211,26 @@ export default class SchematicAi extends Component {
   }
 
   restoreGeneration(generation) {
+    this.detailLevel =
+      generation?.detail_level ||
+      this.draft?.detail_level ||
+      this.args.data.default_detail ||
+      "balanced";
     this.prompt = generation?.prompt || "";
     this.error = generation?.error
       ? i18n("vsschematics.ai.last_error", { error: generation.error })
       : null;
     this.generating = generation?.status === "pending";
     this.phase = generation?.phase;
+    this.elapsed = generation?.elapsed_seconds || 0;
+    this.pollDelay = 2500;
     this.requestId = this.generating ? generation.request_id : null;
     if (this.generating) {
       this.schedulePoll();
     }
   }
 
-  schedulePoll(delay = 3000) {
+  schedulePoll(delay = this.pollDelay) {
     clearTimeout(this.pollTimer);
     this.pollTimer = setTimeout(() => this.poll(), delay);
   }
@@ -184,7 +238,10 @@ export default class SchematicAi extends Component {
   async poll() {
     const url = `/schematics/ai/requests/${this.requestId}.json`;
     try {
-      const result = await ajax(url, { ignoreUnsent: false });
+      const result = await ajax(url, {
+        data: { include_preview: false },
+        ignoreUnsent: false,
+      });
       if (!this.isDestroying) {
         this.applyGeneration(result);
       }
@@ -198,7 +255,12 @@ export default class SchematicAi extends Component {
   applyGeneration(result) {
     this.remaining = result.remaining;
     this.error = result.error;
+    this.pollDelay =
+      this.phase === result.phase
+        ? Math.min(this.pollDelay * 1.5, 10000)
+        : 2500;
     this.phase = result.phase;
+    this.elapsed = result.elapsed_seconds || 0;
     if (result.status === "pending") {
       this.schedulePoll();
       return;
@@ -242,15 +304,18 @@ export default class SchematicAi extends Component {
     }
     this.generating = true;
     this.phase = null;
+    this.elapsed = 0;
     this.error = null;
     try {
-      this.requestId ||= crypto.randomUUID();
+      this.requestId ||= newRequestId();
       const data = {
         mode: this.mode,
         prompt: this.prompt,
         version: this.version,
         request_id: this.requestId,
         parent_id: this.draft?.id,
+        detail_level: this.detailLevel,
+        include_preview: false,
       };
       if (this.mode === "custom") {
         data.custom = {
@@ -267,11 +332,19 @@ export default class SchematicAi extends Component {
       if (this.isDestroying) {
         return;
       }
-      this.keyValueStore.setObject({
-        key: this.settingsKey,
-        value: { mode: this.mode, endpoint: this.endpoint, model: this.model },
-      });
       this.applyGeneration(result);
+      try {
+        this.keyValueStore.setObject({
+          key: this.settingsKey,
+          value: {
+            mode: this.mode,
+            endpoint: this.endpoint,
+            model: this.model,
+          },
+        });
+      } catch {
+        // Saving provider preferences is optional when browser storage is full.
+      }
     } catch (e) {
       if (!this.isDestroying) {
         this.handleRequestError(e, false);
@@ -324,6 +397,19 @@ export default class SchematicAi extends Component {
                     value="custom"
                     selected={{eq this.mode "custom"}}
                   >{{i18n "vsschematics.ai.custom"}}</option>
+                </select>
+              </label>
+              <label>{{i18n "vsschematics.ai.detail"}}
+                <select
+                  disabled={{this.busy}}
+                  {{on "change" (fn this.change "detailLevel")}}
+                >
+                  {{#each this.detailLevels as |level|}}<option
+                      value={{level}}
+                      selected={{eq level this.detailLevel}}
+                    >{{i18n
+                        (concat "vsschematics.ai.detail_" level)
+                      }}</option>{{/each}}
                 </select>
               </label>
             </div>
@@ -409,7 +495,12 @@ export default class SchematicAi extends Component {
               </div>
               {{#if this.generating}}<p class="vss-muted" role="status">{{i18n
                     this.progressLabel
-                  }}</p>{{/if}}
+                  }}
+                  {{#if this.elapsed}}{{i18n
+                      "vsschematics.ai.elapsed"
+                      seconds=this.elapsed
+                    }}{{/if}}
+                </p>{{/if}}
               {{#if this.error}}<p
                   class="vss-error"
                   role="alert"
@@ -423,22 +514,43 @@ export default class SchematicAi extends Component {
                 (i18n "vsschematics.ai.preview")
               }}</h2>
             {{#if this.draft}}
-              <SchematicPreview
-                @interactive={{true}}
-                @draft={{this.draft}}
-                @assets={{this.assets}}
-              />
+              {{#if this.draft.preview}}
+                <SchematicPreview
+                  @interactive={{true}}
+                  @draft={{this.draft}}
+                  @assets={{this.assets}}
+                />
+              {{else}}
+                <div class="vss-preview vss-ai-empty">
+                  {{#if (eq this.failedPreviewId this.draft.id)}}
+                    <div class="vss-preview-status" role="alert">
+                      {{i18n "vsschematics.ai.preview_fetch_failed"}}
+                      <DButton
+                        @action={{this.retryPreview}}
+                        @label="vsschematics.ai.retry_preview"
+                      />
+                    </div>
+                  {{else}}
+                    <span
+                      class="vss-preview-status"
+                      role="status"
+                      {{this.loadPreview this.draft}}
+                    >{{i18n "vsschematics.preview_loading"}}</span>
+                  {{/if}}
+                </div>
+              {{/if}}
               <div class="vss-ai-result">
-                <span>{{this.draft.preview.dimensions.x}}
-                  ×
-                  {{this.draft.preview.dimensions.y}}
-                  ×
-                  {{this.draft.preview.dimensions.z}}
-                  ·
-                  {{i18n
-                    "vsschematics.ai.block_count"
-                    count=this.draft.preview.indices.length
-                  }}</span>
+                {{#if this.draft.preview}}<span
+                  >{{this.draft.preview.dimensions.x}}
+                    ×
+                    {{this.draft.preview.dimensions.y}}
+                    ×
+                    {{this.draft.preview.dimensions.z}}
+                    ·
+                    {{i18n
+                      "vsschematics.ai.block_count"
+                      count=this.draft.preview.indices.length
+                    }}</span>{{/if}}
                 <a
                   class="btn btn-primary"
                   href={{this.downloadUrl}}

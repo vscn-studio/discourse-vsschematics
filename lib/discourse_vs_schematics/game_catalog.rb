@@ -19,13 +19,16 @@ module ::DiscourseVsSchematics
         .freeze
     STARTERS = %w[
       cobblestone-granite
-      stonebrick-granite
+      stonebricks-granite
       planks-oak-ns
       log-placed-oak-ud
       glass-plain
       plankstairs-oak-up-north-free
       plankstairs-oak-up-south-free
       plankslab-oak-down-free
+      slantedroofing-thatch-north-free
+      slantedroofing-thatch-south-free
+      door-solid-oak
       shingleblock-copper
       torch-basic-lit-up
       chest-north
@@ -44,13 +47,15 @@ module ::DiscourseVsSchematics
       class
       entity
       behaviors
-      draw
-      boxes
-      rotation
       light
       tool
       stack
       fluid
+    ].freeze
+    PALETTE_FIELDS = %w[code kind en zh].freeze
+    STOP_WORDS = %w[
+      a an the of in on to by for is at it with and or from make build game block item x
+      一个 一间 一座 一栋
     ].freeze
     CACHE = {}
     LOCK = Mutex.new
@@ -69,13 +74,11 @@ module ::DiscourseVsSchematics
     def initialize(version)
       @version = version
       @rows = { "block" => {}, "item" => {} }
-      @index = []
+      @search_lock = Mutex.new
       Zlib::GzipReader.open(File.join(DIRECTORY, "#{version}.jsonl.gz")) do |io|
         io.each_line do |line|
           row = JSON.parse(line, freeze: true)
           @rows.fetch(row.fetch("kind"))[row.fetch("code")] = row
-          words = row.values_at("code", "en", "zh", "class", "material", "entity", "tool")
-          @index << [row, words.compact.join(" ").downcase]
         end
       end
     end
@@ -85,26 +88,62 @@ module ::DiscourseVsSchematics
     end
 
     def starters
-      STARTERS.filter_map { |code| find("block", "game:#{code}")&.slice(*MODEL_FIELDS) }
+      blocks = STARTERS.filter_map { |code| find("block", "game:#{code}") }
+      blocks + [find("item", "game:stick")].compact
     end
 
     def search(query, kind = nil, limit: 10)
-      query = query.to_s.strip.downcase[0, 120]
+      query = query.to_s.strip.downcase[0, 2000]
       return [] if query.empty?
-      words = query.scan(/[a-z0-9]+|\p{Han}+/).uniq.first(12)
+      code = query.start_with?("game:") ? query : "game:#{query}"
+      exact = (kind ? [kind] : @rows.keys).filter_map { |k| find(k, code) }
+      return exact.map { |row| row.slice(*MODEL_FIELDS) } if exact.any?
+
+      words = (terms(query) - STOP_WORDS).first(64)
       return [] if words.empty?
-      matches =
-        @index.filter_map do |row, text|
-          next if kind && row["kind"] != kind
-          score = words.count { |word| text.include?(word) }
-          next if score.zero?
-          score += 20 if text.include?(query)
-          score += 40 if [row["code"], row["code"].delete_prefix("game:")].include?(query)
-          [score, row]
+      rows, postings = search_index
+      scores = Hash.new(0)
+      words.each do |term|
+        matches = postings[term]
+        next unless matches
+        weight = Math.log(1.0 + rows.size.fdiv(matches.size))
+        matches.each { |i| scores[i] += weight unless kind && rows[i]["kind"] != kind }
+      end
+      scores.max_by(limit) do |i, score|
+        row = rows[i]
+        named = [row["en"], row["zh"]].any? { |s| s && query.include?(s.downcase) }
+        [score + (named ? 10 : 0), -row["code"].size, -i]
+      end.map { |i, _| rows[i].slice(*MODEL_FIELDS) }
+    end
+
+    private
+
+    def terms(text)
+      text.downcase.scan(/[a-z0-9]+|\p{Han}+/).flat_map do |word|
+        if word.match?(/\p{Han}/) && word.size > 1
+          word.each_char.each_cons(2).map(&:join)
+        elsif word.match?(/[[:alpha:]]/) && !word.match?(/\A\d+x\d+\z/)
+          word
+        else
+          []
         end
-      matches
-        .max_by(limit) { |score, row| [score, -row["code"].size] }
-        .map { |_, row| row.slice(*MODEL_FIELDS) }
+      end.uniq
+    end
+
+    def search_index
+      @search_lock.synchronize do
+        @search_index ||= begin
+          rows = @rows.values.flat_map(&:values)
+          postings = {}
+          rows.each_with_index do |row, i|
+            fields = row.values_at("code", "en", "zh", "class", "material", "entity", "tool", "behaviors")
+            text = fields.join(" ")
+            tokens = terms(text) | row["zh"].to_s.scan(/\p{Han}/)
+            tokens.each { |term| (postings[term] ||= []) << i }
+          end
+          [rows, postings]
+        end
+      end
     end
   end
 end

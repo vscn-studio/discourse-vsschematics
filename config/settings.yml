@@ -8,3 +8,28 @@ discourse_vsschematics:
   vsschematics_ai_model_id:
     default: 0
     min: 0
+  vsschematics_ai_request_timeout_seconds:
+    default: 360
+    min: 15
+    max: 900
+  vsschematics_ai_streaming:
+    default: true
+  vsschematics_ai_max_output_tokens:
+    default: 4096
+    min: 512
+    max: 16384
+  vsschematics_ai_lookup_rounds:
+    default: 1
+    min: 0
+    max: 2
+  vsschematics_ai_repair_attempts:
+    default: 1
+    min: 0
+    max: 2
+  vsschematics_ai_default_detail:
+    type: enum
+    default: balanced
+    choices:
+      - simple
+      - balanced
+      - detailed

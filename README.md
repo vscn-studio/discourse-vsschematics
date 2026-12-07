@@ -18,8 +18,10 @@
 2. 选择社区模型，或填写论坛服务器可以访问的公网 HTTPS OpenAI 兼容接口、模型 ID 和服务所需的密钥。接口可填到 `/v1` 或完整的 `/chat/completions` 地址。论坛服务器向该服务发送建筑描述、对话和所需的注册表数据。自定义密钥仅用于当前页面发起的请求。
 3. 例如输入「做一座 7 × 9 的橡木小屋，南面开门」，再输入「把窗台换成凿刻花岗岩，箱子里放三根木棍」。后续消息会基于当前蓝图修改。每人默认每天可成功生成或修改 3 次，社区和自定义模型共用额度，UTC 零点重置。
    生成由论坛的 Sidekiq 在后台处理。可以离开页面，稍后再打开「AI建筑」查看排队、生成进度或下载结果。工作进程重启后，有效期内的任务会用原请求恢复，额度只计算一次。模型服务超时会退回本次额度。
+   「建筑细节」可选简洁、标准或精细。页面会显示等待模型、接收蓝图、查表后继续设计或自动纠错等状态。修改现有建筑时，模型可以只提交新增或覆盖的方块操作。校验通过后保存完整草稿。
 4. 点击 **选择本机游戏目录**，选中安装目录或其中的 `assets` 文件夹。浏览器在本机读取形状和 PNG 材质。支持目录授权的浏览器可重新连接上次的目录。使用文件夹选择模式时，重新打开页面后需再次选择。缺少纹理时用材料颜色预览，动态模型可能使用方块选取框近似显示。
 5. 旋转预览确认后点击 **下载 .vsbp**，在 BuildWright 中打开。文件保留分层流体、附着面装饰、普通木箱内的物品和 16³ 凿刻数据。草稿和下载仅对作者开放。需要发布到蓝图库时，在游戏中按下节步骤导出轻量 3D 预览。
+   蓝图保存后即可下载。预览数据单独加载，加载失败时可点击「重新加载预览」。浏览器无法绘制 3D 时会显示俯视图，颜色越浅表示方块越高。
 
 ## 从游戏分享蓝图
 
@@ -62,7 +64,7 @@ cd /var/discourse
 
 ### 本地开发
 
-在 Discourse 源码根目录执行以下命令。已有本地源码时，可直接将插件目录放在 `plugins/discourse-vsschematics`，从迁移步骤开始。迁移后重启 Rails 和前端开发服务，访问 `/schematics`。
+在 Discourse 源码根目录执行以下命令。已有本地源码时，可直接将插件目录放在 `plugins/discourse-vsschematics`，从迁移步骤开始。迁移后重启 Rails、Sidekiq 和前端开发服务，访问 `/schematics`。
 
 ```sh
 git clone https://github.com/vscn-studio/discourse-vsschematics.git plugins/discourse-vsschematics
@@ -72,6 +74,17 @@ RAILS_ENV=development LOAD_PLUGINS=1 bundle exec rake db:migrate
 ## 站点设置与备份
 
 在管理后台的插件列表中打开 **复古物语建筑蓝图库** 的设置。`vsschematics_enabled` 默认开启，控制侧边栏入口、蓝图库、AI建筑和文件接口。`vsschematics_ai_daily_limit` 设置每人的每日额度。启用 Discourse AI 并配置默认文本模型后，AI建筑即可使用社区模型。也可在 `vsschematics_ai_model_id` 填写已有模型的数字 ID。值为 0 时跟随 Discourse AI 的默认模型。自定义接口可独立使用。
+
+| AI建筑设置 | 默认值 | 作用 |
+| --- | --- | --- |
+| `vsschematics_ai_request_timeout_seconds` | 360 秒 | 单次模型调用的总时限，可设 15 至 900 秒。上游网关仍有自己的时限。 |
+| `vsschematics_ai_streaming` | 开启 | 逐段接收响应。自定义接口明确拒绝流式请求时，插件会在同一次调用时限内改用普通 JSON。 |
+| `vsschematics_ai_max_output_tokens` | 4096 | 单次输出预算，可设 512 至 16384。社区模型还会使用该模型自身的上限。 |
+| `vsschematics_ai_lookup_rounds` | 1 | 追加查表轮数，可设 0 至 2。设为 0 时使用首轮材料表。 |
+| `vsschematics_ai_repair_attempts` | 1 | 蓝图未通过校验时，允许模型按错误位置修正的次数，可设 0 至 2。 |
+| `vsschematics_ai_default_detail` | `balanced` | 新蓝图的默认细节，可选 `simple`（简洁）、`balanced`（标准）或 `detailed`（精细）。 |
+
+查表和纠错可能增加模型调用次数和服务商费用。论坛额度按成功保存的蓝图计算。
 
 如果上传返回 HTTP 413，请检查反向代理的请求体大小限制。它需要容纳整份导出以及 multipart 表单开销。蓝图、网格、图集、元数据和收藏均保存在论坛的 PostgreSQL 数据库中，随数据库备份一起恢复。
 

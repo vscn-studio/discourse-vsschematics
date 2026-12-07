@@ -30,15 +30,17 @@ module ::DiscourseVsSchematics
     def initialize(plan, catalog)
       @catalog = catalog
       @plan = plan
-      check(plan.is_a?(Hash) && (plan.keys - %w[name reply operations]).empty?)
+      check(plan.is_a?(Hash) && (plan.keys - %w[name reply operations]).empty?, "Use only name, reply and operations.")
       %w[name reply]
         .zip([100, 1600])
         .each do |key, limit|
           value = plan[key]
-          check(value.is_a?(String) && value.strip.size.between?(1, limit) && !value.include?("\0"))
+          check(value.is_a?(String) && value.strip.size.between?(1, limit) && !value.include?("\0"),
+                "#{key} must be text of 1 to #{limit} characters.")
         end
       operations = plan["operations"]
-      check(operations.is_a?(Array) && operations.size.between?(1, MAX_OPERATIONS))
+      check(operations.is_a?(Array) && operations.size.between?(1, MAX_OPERATIONS),
+            "Use 1 to #{MAX_OPERATIONS} operations. Combine adjacent fills.")
       @solid = {}
       @fluid = {}
       @entities = {}
@@ -46,7 +48,11 @@ module ::DiscourseVsSchematics
       @palette = {}
       @carvings = []
       @work = 0
-      operations.each { |op| apply(op) }
+      operations.each_with_index do |op, index|
+        apply(op)
+      rescue Invalid => e
+        raise Invalid, "operations[#{index}]: #{e.message}"
+      end
       assemble
     end
 
@@ -112,8 +118,8 @@ module ::DiscourseVsSchematics
 
     private
 
-    def check(condition)
-      raise Invalid unless condition
+    def check(condition, reason = "Check the operation fields against the blueprint format.")
+      raise Invalid, reason unless condition
     end
 
     def point?(value, edge)
@@ -124,7 +130,8 @@ module ::DiscourseVsSchematics
     def bounds(op, edge)
       a = op["from"]
       b = op.fetch("to", a)
-      check(point?(a, edge) && point?(b, edge) && a.zip(b).all? { |low, high| low <= high })
+      check(point?(a, edge) && point?(b, edge) && a.zip(b).all? { |low, high| low <= high },
+            "Use integer [x,y,z] corners from 0 to #{edge - 1}, from <= to on each axis.")
       [a, b]
     end
 
@@ -133,17 +140,21 @@ module ::DiscourseVsSchematics
     end
 
     def collectible(kind, code)
-      @catalog.find(kind, code) || raise(Invalid)
+      @catalog.find(kind, code) || raise(Invalid, "Unknown #{kind} code #{code.to_s[0, 100].inspect}. Use an exact catalog code.")
     end
 
     def apply(op)
       check(op.is_a?(Hash) && (op.keys - %w[block from to contents voxels face]).empty?)
       low, high = bounds(op, MAX_EDGE)
       @work += low.zip(high).map { |a, b| b - a + 1 }.reduce(:*)
-      check(@work <= MAX_WORK)
+      check(@work <= MAX_WORK, "Reduce overlapping fills to at most #{MAX_WORK} visited cells.")
       row = collectible("block", op["block"]) unless op["block"] == "game:air"
       face = FACES.index(op["face"])
-      row&.fetch("behaviors", [])&.include?("Decor") ? check(face) : check(!op.key?("face"))
+      if row&.fetch("behaviors", [])&.include?("Decor")
+        check(face, "A Decor block needs a face on a supporting solid block.")
+      else
+        check(!op.key?("face"), "Only Decor blocks take a face.")
+      end
       special = op.key?("contents") || op.key?("voxels")
       check(!special || (row && low == high))
       check(!op.key?("voxels") || row["code"] == "game:chiseledblock")
@@ -222,23 +233,26 @@ module ::DiscourseVsSchematics
     end
 
     def assemble
-      check((@solid.size + @fluid.size).between?(1, MAX_BLOCKS))
+      check((@solid.size + @fluid.size).between?(1, MAX_BLOCKS), "Place 1 to #{MAX_BLOCKS} blocks.")
       indices = []
       ids = []
-      @dimensions = { x: 0, y: 0, z: 0 }
+      max_x = max_y = max_z = 0
       (@solid.keys | @fluid.keys).sort.each do |index|
-        position(index).each { |k, v| dimensions[k] = [dimensions[k], v + 1].max }
+        max_x = [max_x, index & 1023].max
+        max_y = [max_y, index >> 20].max
+        max_z = [max_z, (index >> 10) & 1023].max
         [@solid[index], @fluid[index]].compact.each do |row|
           indices << index
           ids << row["id"]
           @palette[row["id"]] = row
         end
       end
+      @dimensions = { x: max_x + 1, y: max_y + 1, z: max_z + 1 }
       items = {}
       decor_indices = []
       decor_ids = []
       @decors.each do |index, faces|
-        check(@solid.key?(index))
+        check(@solid.key?(index), "A decoration at #{position(index).values} needs a solid support.")
         faces.each do |face, row|
           @palette[row["id"]] = row
           decor_indices << index
